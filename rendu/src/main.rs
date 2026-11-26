@@ -1,5 +1,5 @@
-//! Diorama : les outils pour regarder la forge sans ClaudeTerminal. La forge (forge/) et la scène
-//! (scene.rs) sont compilées telles quelles par ClaudeTerminal (son build.rs), qui peint le Diorama
+//! Diorama : les outils pour regarder la forge sans Völund. La forge (forge/) et la scène
+//! (scene.rs) sont compilées telles quelles par Völund (son build.rs), qui peint le Diorama
 //! de chaque session ; ce programme ne sert qu'à dessiner et à vérifier.
 //!
 //!   rendu --planche <png> [--large <colonnes>]    la forge dans chaque moment (forge/planche.rs)

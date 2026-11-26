@@ -2,7 +2,7 @@
 name = "rendu"
 version = "0.1.0"
 edition = "2021"
-description = "Diorama : la forge que ClaudeTerminal peint, et les outils pour la regarder (planche, vitrine)"
+description = "Diorama : la forge que Völund peint, et les outils pour la regarder (planche, vitrine)"
 license = "MIT"
 
 [dependencies]

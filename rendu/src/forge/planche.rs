@@ -328,7 +328,7 @@ pub fn galadriel(dossier: &str, extra: i32, perso: Option<Perso>, filtre: &[Stri
         if !filtre.is_empty() && !filtre.iter().any(|f| nom.contains(f.as_str())) {
             continue;
         }
-        // à son poste, comme ClaudeTerminal l'y mène (cerveau/acte.rs) : au soufflet pour une compilation
+        // à son poste, comme Völund l'y mène (cerveau/acte.rs) : au soufflet pour une compilation
         let mut monde = monde.clone();
         if let Some(x) = anchor_of(*a, &monde).filter(|_| !monde.walking) {
             monde.x = x;

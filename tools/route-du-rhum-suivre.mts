@@ -194,7 +194,7 @@ async function pointer(): Promise<void> {
   const cote = `${sortie}.${process.pid}.tmp`
   writeFileSync(cote, texte)
   renameSync(cote, sortie)
-  // le départ que donne le tracker, à comparer à celui de ClaudeTerminal (cerveau/rhum.rs : DEPART, 1er novembre 12h02 UTC)
+  // le départ que donne le tracker, à comparer à celui de Völund (cerveau/rhum.rs : DEPART, 1er novembre 12h02 UTC)
   const depart = typeof lu.depart === 'number' ? `, départ ${new Date(lu.depart * 1000).toISOString().replace(/:00\.000Z$/, 'Z')}` : ''
   console.log(`${heure()}  pointage de ${at} (état ${lu.etat}${depart}) : ${bateaux.length} bateaux (${parClasse}) → ${sortie}`)
 }

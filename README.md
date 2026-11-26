@@ -1,16 +1,16 @@
 # Diorama
 
 Un petit monde en pixel art qui vit au-dessus du prompt de chaque session de Claude Code, dans
-[ClaudeTerminal](https://github.com/scorpheus/ClaudeTerminal). Le personnage suit le travail de Claude :
+[Völund](https://github.com/scorpheus/ClaudeTerminal). Le personnage suit le travail de Claude :
 il réfléchit quand le modèle réfléchit, se met à l'ouvrage quand un outil tourne, éprouve les tests,
 scelle les commits, attend la personne quand Claude a une question et fait la sieste après dix minutes
 de calme. Les sous-agents arrivent en petites créatures, les sessions se rendent visite.
 
 ![La forge](docs/forge.png)
 
-Ce dépôt garde **le dessin** : ClaudeTerminal compile la forge telle quelle depuis ce dossier (son
+Ce dépôt garde **le dessin** : Völund compile la forge telle quelle depuis ce dossier (son
 `build.rs`, `DIORAMA_DIR`, sinon `../Diorama`) et la peint au vrai pixel de l'écran. Le moteur qui suit
-les sessions (le « cerveau ») vit dans ClaudeTerminal (`src/cerveau/`). L'ancien mod de Claude Code
+les sessions (le « cerveau ») vit dans Völund (`src/cerveau/`). L'ancien mod de Claude Code
 (les hooks, l'appli de rendu par-dessus le terminal, le passeur, les thèmes JSON) a été retiré le
 15 novembre 2026 ; l'historique le garde jusqu'au commit `2fa375b`.
 
@@ -21,8 +21,8 @@ les sessions (le « cerveau ») vit dans ClaudeTerminal (`src/cerveau/`). L'anci
 | `rendu/src/forge/` | la forge : l'atelier, la cour, la baie, le ciel, les bêtes, le personnage (`pet.rs`) |
 | `rendu/src/scene.rs` | le contrat entre la forge et celui qui la peint (`Image`, `Scene`) |
 | `rendu/pet/` | les planches du personnage et de ses accessoires (`.webp`, lues à la compilation) |
-| `rendu/src/main.rs`, `vitrine.rs` | les outils pour regarder la forge sans ClaudeTerminal |
-| `habitants/` | les habitants des onglets de ClaudeTerminal, un JSON chacun (contrat : `habitants/LISEZMOI.md`) |
+| `rendu/src/main.rs`, `vitrine.rs` | les outils pour regarder la forge sans Völund |
+| `habitants/` | les habitants des onglets de Völund, un JSON chacun (contrat : `habitants/LISEZMOI.md`) |
 | `tools/habitants/` | dessiner, vérifier et ranger les habitants |
 | `tools/pet/` | refaire les planches du personnage (`tools/pet/CHATGPT.md`) |
 | `tools/route-du-rhum*.mts` | la Route du Rhum : désigner la séance, relever le pointage |
@@ -39,14 +39,14 @@ cargo test
 ```
 
 Dans la vitrine : ← → change de moment, espace met en pause, R reprend le moment, C change la cape,
-A l'accessoire. Une fois la forge changée, recompiler ClaudeTerminal l'embarque.
+A l'accessoire. Une fois la forge changée, recompiler Völund l'embarque.
 
 ## La Route du Rhum
 
 Pour la Route du Rhum 2026 (départ de Saint-Malo le dimanche 1er novembre à 13h02), une séance de
-ClaudeTerminal, et une seule, voit la cour de la forge devenir la mer : la flotte, le voyage de
+Völund, et une seule, voit la cour de la forge devenir la mer : la flotte, le voyage de
 Saint-Malo à la Guadeloupe, le ciel de l'heure, la carte de l'Atlantique, le départ et les arrivées
-fêtés. La forge la dessine (`rendu/src/forge/baie.rs`, `trace.rs`) ; ClaudeTerminal choisit la séance
+fêtés. La forge la dessine (`rendu/src/forge/baie.rs`, `trace.rs`) ; Völund choisit la séance
 et lit le pointage (`src/cerveau/rhum.rs`).
 
 **Quelle séance la montre** : celle que nomme la première ligne de `diorama-route-du-rhum.txt`, dans
@@ -97,7 +97,7 @@ node tools/route-du-rhum-suivre.mts --annee 2022 --instant 2022-11-12T14:00Z --s
 ```
 Tant que la carte 2026 n'est pas en ligne, il le dit et n'écrit rien.
 
-**Personne n'a à le lancer** : la séance de ClaudeTerminal qui montre la course le lance elle-même, avec `--une-fois`, tous les quarts d'heure, d'une semaine avant le départ à quarante jours après. Elle le fait sans fenêtre, et tant qu'elle est ouverte.
+**Personne n'a à le lancer** : la séance de Völund qui montre la course le lance elle-même, avec `--une-fois`, tous les quarts d'heure, d'une semaine avant le départ à quarante jours après. Elle le fait sans fenêtre, et tant qu'elle est ouverte.
 
 Ce qui restait à vérifier pendant la course : [docs/route-du-rhum-a-faire.md](docs/route-du-rhum-a-faire.md).
 

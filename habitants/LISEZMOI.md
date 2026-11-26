@@ -1,6 +1,6 @@
-# Les habitants des onglets de ClaudeTerminal
+# Les habitants des onglets de Völund
 
-Un personnage par profil, dans le style du Diorama, que la barre d'onglets de ClaudeTerminal pose et anime selon
+Un personnage par profil, dans le style du Diorama, que la barre d'onglets de Völund pose et anime selon
 l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\KT\.claude\projets\onglets-habitants.md`).
 
 - **Où** : dépôt Diorama, dossier `habitants/`. Un fichier par personnage, `habitants/<nom>.json` (UTF-8). Les
@@ -12,7 +12,7 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
     "etats": { "travail": { "every": 2, "images": [ [ "16 lettres", … 16 lignes ], … ] }, … } }
   ```
   - `taille` : `[largeur, hauteur]`, **16 × 16** pour tout habitant ; toutes ses images ont cette taille.
-  - `valide` : `true` une fois le dessin validé par le user. Tant qu'il vaut `false`, ClaudeTerminal garde le
+  - `valide` : `true` une fois le dessin validé par le user. Tant qu'il vaut `false`, Völund garde le
     voyageur (il peut montrer l'habitant en aperçu, pas l'installer).
   - `palette` : complète et propre au fichier (aucune palette par défaut à connaître), `"#rrggbb"`.
   - **`O` et `o` sont la couleur du profil** et son ombre : le lecteur remplace `O` par la couleur de l'onglet et `o`
@@ -26,20 +26,20 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
   | `repos` | la session est au repos | dort, des Z montent |
   | `attente` | la session attend le user | agite un drapeau |
   | `echec` | erreur, échec | assis dans la fumée |
-  | `parle` | la ligne « Dit : » est prononcée | 2 images : bouche fermée, ouverte ; ClaudeTerminal peut les alterner au rythme de la voix plutôt qu'à `every` |
-- **État facultatif `marche`** (ClaudeTerminal, 02-11) : quand le personnage d'une session rend visite à une
+  | `parle` | la ligne « Dit : » est prononcée | 2 images : bouche fermée, ouverte ; Völund peut les alterner au rythme de la voix plutôt qu'à `every` |
+- **État facultatif `marche`** (Völund, 02-11) : quand le personnage d'une session rend visite à une
   autre dans le Diorama, l'habitant de son onglet va jusqu'à l'onglet de l'hôte et en revient. S'il a un état
-  `marche` (de face, un dandinement, images en boucle), ClaudeTerminal le joue en chemin ; sinon il prend
+  `marche` (de face, un dandinement, images en boucle), Völund le joue en chemin ; sinon il prend
   l'image bouche fermée de `parle`, à petits sauts. Chez l'hôte, il joue `parle`.
 - **Placement** : l'image se pose par le milieu de son bord bas (les pieds sur la dernière ligne). Agrandissement
-  **entier** au plus proche (× 1, × 2…), choisi par ClaudeTerminal selon la hauteur de la barre, sans lissage. Ce qui
+  **entier** au plus proche (× 1, × 2…), choisi par Völund selon la hauteur de la barre, sans lissage. Ce qui
   accompagne l'état (Z, drapeau, fumée, clavier) est **dans** les images : le lecteur n'ajoute rien.
 - **Voyageur** : `habitants/voyageur.json`, mêmes états, teint par `O`/`o` ; un profil sans habitant validé le prend,
   un fichier refusé aussi.
 - **Vérifier** : `python tools/habitants/apercu.py habitants/<nom>.json planche.png [--anime anim.gif] [--teinte #rrggbb]`
   refuse un fichier faux (taille, lettre hors palette, état obligatoire absent, `every` non entier ≥ 1) et dessine
-  la planche. Le lecteur de ClaudeTerminal refuse les mêmes fautes et prend alors le voyageur.
-- **Profil → habitant** : à ClaudeTerminal (sa config ; par défaut, le nom du profil en minuscules sans accents).
+  la planche. Le lecteur de Völund refuse les mêmes fautes et prend alors le voyageur.
+- **Profil → habitant** : à Völund (sa config ; par défaut, le nom du profil en minuscules sans accents).
   Les habitants, de face, trapus, à la manière des créatures de Dwarf Fortress, et pas forcément humains :
   `galadriel` (Orchestratrice, comme son pet du Diorama), `forgeron` (Endurance, un nain), `marin` (Diorama, Route du
   Rhum), `mecano` (vehigraph), `tailleur` (LaPierreDesMots, un golem de pierre), `europa` (Europa, une voiture de
@@ -73,7 +73,7 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
     diagnostic de fond), `mineur-lingot` (revient avec le rapport), `bulle` (la ligne « Dit : », trois points qui
     s'animent).
 - **File des demandes** (le paragraphe « Si aucune session Diorama n'est ouverte ») : `habitants/demandes/<nom>.json`,
-  écrit par ClaudeTerminal ou l'orchestratrice, `{ "nom", "profil", "couleur": "#rrggbb", "sujet": "ce que fait le
+  écrit par Völund ou l'orchestratrice, `{ "nom", "profil", "couleur": "#rrggbb", "sujet": "ce que fait le
   profil, en une phrase", "le": "AAAA-MM-JJ" }`. La session Diorama dessine `habitants/<nom>.json` avec `valide: false`,
   et ne supprime jamais la demande ; elle est servie quand l'habitant existe avec `valide: true`, et son auteur la
   retire alors. **En attente** = la demande existe et `habitants/<nom>.json` n'existe pas encore (dessiné mais pas

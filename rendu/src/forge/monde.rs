@@ -167,7 +167,7 @@ pub struct Monde {
     pub ship: Option<Envoi>,
     /// L'heure locale, 0..24, minutes comprises.
     pub hour: f64,
-    /// L'heure du ciel : celle que la lumière et le ciel suivent, tirée du vrai soleil (ClaudeTerminal,
+    /// L'heure du ciel : celle que la lumière et le ciel suivent, tirée du vrai soleil (Völund,
     /// soleil.rs : 7 h au lever, 13 h au midi solaire, 19 h 30 au coucher, 21 h à la fin du crépuscule) ; sans
     /// elle (le cerveau ne l'écrit pas), l'heure de la pendule. Les routines (volets, sommeil) gardent `hour`.
     #[serde(default)]

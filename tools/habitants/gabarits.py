@@ -309,7 +309,7 @@ HABITANTS = {
     # et crache de l'encre quand ça casse
     'claudeterminal': {
         'profil_couleur': '#d97757',
-        'description': "la pieuvre de ClaudeTerminal, qui jongle avec les sessions : corps à la couleur du profil, yeux noirs brillants, elle tape de tous ses bras",
+        'description': "la pieuvre de Völund, qui jongle avec les sessions : corps à la couleur du profil, yeux noirs brillants, elle tape de tous ses bras",
         'palette': {'z': '#6a58a8', 'P': '#ffc2a8'},
         'debout': [
             "................",

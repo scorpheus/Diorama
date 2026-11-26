@@ -7,7 +7,7 @@ Saint-Malo, pour 3 542 milles jusqu'à Pointe-à-Pitre.
 
 > **15 novembre 2026** : le mod de Claude Code est retiré du dépôt. Ce que faisaient `hooks/register.tsx`,
 > `hooks/world.ts` et `tests/diorama.test.tsx` (quelle session montre la course, le compte à rebours, le
-> pointage lu, le relevé tous les quarts d'heure), le cerveau de ClaudeTerminal le fait (`src/cerveau/rhum.rs`,
+> pointage lu, le relevé tous les quarts d'heure), le cerveau de Völund le fait (`src/cerveau/rhum.rs`,
 > ses tests dans `src/cerveau/tests.rs`) ; le dessin au terminal (`hooks/themes/forge-yard.ts`) n'existe plus.
 > La suite de cette page est le journal de l'époque du mod, gardé tel quel ; l'historique a ces fichiers
 > jusqu'au commit 2fa375b. Le tableau des fichiers, en bas, est à jour.
@@ -118,7 +118,7 @@ et un premier par classe. **Reste à faire** quand la carte 2026 sera en ligne, 
 charge `routedurhum.com/cartographie` ; c'est le même tracker GeoVoile. Le script la lit : 115 bateaux
 au port, état `STANDBY`, départ `2026-11-01T12:02Z` (celui du plugin). Les classes Rhum Mono et Rhum
 Multi s'y appellent **Vintage Mono** et **Vintage Multi** (13 chacune) : le plugin, le script et le
-cerveau de ClaudeTerminal les nomment ainsi, et lisent encore les anciens noms. Le script dit
+cerveau de Völund les nomment ainsi, et lisent encore les anciens noms. Le script dit
 désormais au journal une classe qu'il laisse de côté, et ne perd plus un pointage quand Edge tient
 encore son profil temporaire.
 
@@ -179,8 +179,8 @@ Pas d'hélicoptère.
 
 | fichier | rôle |
 |---|---|
-| ClaudeTerminal `src/cerveau/rhum.rs` | quelle séance montre la course, le compte à rebours, le pointage lu, le relevé tous les quarts d'heure |
-| ClaudeTerminal `src/cerveau/tests.rs` | ses tests (désignation, compte à rebours, pointage) |
+| Völund `src/cerveau/rhum.rs` | quelle séance montre la course, le compte à rebours, le pointage lu, le relevé tous les quarts d'heure |
+| Völund `src/cerveau/tests.rs` | ses tests (désignation, compte à rebours, pointage) |
 | `rendu/src/forge/monde.rs` | les champs du monde (`rhum`, `rhumProgress`, `rhumFlotte`, `rhumTetes`) |
 | `rendu/src/forge/baie.rs` | la baie, la flotte, le voyage, la faune, la carte |
 | `rendu/src/forge/trace.rs` | polygones, traits et disques lissés |

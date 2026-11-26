@@ -1,6 +1,6 @@
 //! La forge de Scorpheus, dessinée par l'appli : le monde changé en cellules (des demi-blocs
 //! et des glyphes plus fins, à la couleur près), comme hooks/themes/forge.ts les dessinait
-//! pour le terminal. ClaudeTerminal la compile telle quelle ; son cerveau (`src/cerveau/`) lui donne
+//! pour le terminal. Völund la compile telle quelle ; son cerveau (`src/cerveau/`) lui donne
 //! le monde de chaque session (`Etat`). Les fichiers `hooks/…` et `tools/*.mts` que citent les
 //! en-têtes sont ceux de l'ancien mod d'où la forge a été portée : retirés le 15-11-2026,
 //! l'historique les garde jusqu'au commit 2fa375b.
@@ -341,7 +341,7 @@ impl Etat {
 /// La lettre du ciré jaune (accessoires::PALETTE) : sa tenue pendant la Route du Rhum.
 const CIRE: u8 = b'7';
 
-/// Un tic du monde, en secondes : celui du cerveau (ClaudeTerminal, `cerveau::TICK_MS`).
+/// Un tic du monde, en secondes : celui du cerveau (Völund, `cerveau::TICK_MS`).
 const TIC: f32 = 0.15;
 /// Au-delà de cet écart (en tics) entre l'horloge montrée et celle du cerveau, on la recale.
 const ECART_MAX: f64 = 100.0;
