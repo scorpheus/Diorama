@@ -1578,13 +1578,27 @@ fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f
 fn grappe(t: &mut Toile, cx: f32, cy: f32, r: f32, c: Rgb, graine: i64) {
     let (xa, xb) = ((cx - r * 1.2).floor().max(0.0) as i32, ((cx + r * 1.2).ceil() as i32).min(t.w as i32));
     let (ya, yb) = ((cy - r * 1.2).floor().max(0.0) as i32, ((cy + r * 1.2).ceil() as i32).min(t.h as i32));
+    // la bosse va de 0 à 1 (`roule` reste sous 1) : le bord tombe entre 0,82 r et 1,12 r. En deçà, le pixel est plein,
+    // au-delà vide, sans calculer l'angle ni le bruit, qui ne servent qu'à l'anneau entre les deux (plan Völund, 3d :
+    // l'arbre prenait 4 ms d'une image de 7,5, identique au pixel près)
+    // le tri se fait au carré de la distance, ses marges (0,81 et 1,13) couvrent l'écart d'arrondi avec `hypot`
+    let (plein, vide) = ((r * 0.81).powi(2), (r * 1.13).powi(2));
     for y in ya..yb {
         for x in xa..xb {
             let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let d2 = dx * dx + dy * dy;
+            if d2 >= vide {
+                continue;
+            }
+            if d2 < plein {
+                t.poser(x, y, c, 1.0);
+                continue;
+            }
+            let d = dx.hypot(dy);
             let a = dy.atan2(dx) / (2.0 * PI) + 0.5;
             // cinq à sept bosses autour, le raccord en a = 0 fondu
             let bosse = roule(a * 6.0, graine) * (1.0 - a) + roule((a - 1.0) * 6.0, graine) * a;
-            if dx.hypot(dy) < r * (0.82 + 0.3 * bosse) {
+            if d < r * (0.82 + 0.3 * bosse) {
                 t.poser(x, y, c, 1.0);
             }
         }
