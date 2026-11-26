@@ -22,7 +22,7 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
 
   | état | quand | ce qu'on voit |
   |---|---|---|
-  | `travail` | la session travaille | à son ouvrage : clavier (marin, voyageur, claudeterminal), enclume, roue, pierre, orbe, volant |
+  | `travail` | la session travaille | à son ouvrage : clavier (marin, voyageur, volund), enclume, roue, pierre, orbe, volant |
   | `repos` | la session est au repos | dort, des Z montent |
   | `attente` | la session attend le user | agite un drapeau |
   | `echec` | erreur, échec | assis dans la fumée |
@@ -43,7 +43,7 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
   Les habitants, de face, trapus, à la manière des créatures de Dwarf Fortress, et pas forcément humains :
   `galadriel` (Orchestratrice, comme son pet du Diorama), `forgeron` (Endurance, un nain), `marin` (Diorama, Route du
   Rhum), `mecano` (vehigraph), `tailleur` (LaPierreDesMots, un golem de pierre), `europa` (Europa, une voiture de
-  rallye), `claudeterminal` (ClaudeTerminal, une pieuvre qui tape de tous ses bras), `raton` (Repaire des Mécanos,
+  rallye), `volund` (Völund, une pieuvre qui tape de tous ses bras), `raton` (Repaire des Mécanos,
   un raton laveur mécano aux lunettes relevées, validé le 20-11 ; il remplace le `soudeur`, jamais validé, qui
   laissait le voyageur sur ces onglets), `voyageur` (tous les autres, dont « Claude » : un petit
   marcheur des contes, capuche et cape à la couleur du profil, bâton ; il a remplacé l'escargot le 02-11). Tous dans `tools/habitants/gabarits.py` (le dessin debout, puis ce qui change d'un
@@ -82,5 +82,5 @@ l'état de la session. Ce fichier est le contrat entre les deux (copie dans `D:\
   `{ "nom": "vehigraph", "profil": "vehigraph", "couleur": "#4a9e5c", "sujet": "outil de diagnostic véhicule", "le": "2026-11-03" }`.
   La file n'est pas suivie par git (`.gitignore`) : elle vit sur le disque de la machine, pas dans l'historique.
 - **Fait** (30-10) : tous validés — `marin` (redessiné de face), `voyageur`, `galadriel`, `forgeron`, `mecano`,
-  `tailleur`, `europa`, `claudeterminal` (la pieuvre) et `accessoires.json` ; revue d'ensemble
+  `tailleur`, `europa`, `volund` (la pieuvre) et `accessoires.json` ; revue d'ensemble
   (`python tools/habitants/apercu.py --revue revue.png habitants/*.json`).
