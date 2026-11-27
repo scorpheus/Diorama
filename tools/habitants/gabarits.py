@@ -304,10 +304,10 @@ HABITANTS = {
             [(14, 11, ["p"]), (13, 12, ["g"]), (12, 13, ["g"]), (11, 11, [".kkk.", "kaaak", "kaAak", "kaaak", ".kkk."])],
         ],
     },
-    # ClaudeTerminal : une pieuvre qui jongle avec les sessions, le corps à la couleur du profil
+    # Völund : une pieuvre qui jongle avec les sessions, le corps à la couleur du profil
     # (l'orange de Claude par défaut), des yeux noirs qui brillent ; elle tape de tous ses bras
     # et crache de l'encre quand ça casse
-    'claudeterminal': {
+    'volund': {
         'profil_couleur': '#d97757',
         'description': "la pieuvre de Völund, qui jongle avec les sessions : corps à la couleur du profil, yeux noirs brillants, elle tape de tous ses bras",
         'palette': {'z': '#6a58a8', 'P': '#ffc2a8'},
