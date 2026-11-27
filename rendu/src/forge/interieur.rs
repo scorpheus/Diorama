@@ -266,18 +266,21 @@ impl Interieur {
         let ax_min = ((sx0 as i32 + dec_x).max(0) as usize) / GRAIN;
         let ax_max = (((sx1 as i32 + dec_x) as usize).div_ceil(GRAIN)).min(aw as usize);
 
+        // Völund 5o : la colonne et la rangée de la grille, et leurs poids, faits une fois par colonne et par rangée
+        // (la projection prenait 1 ms des 4 d'une image ; même calcul, au pixel près)
+        let colonnes: Vec<(usize, f32)> = (ax_min..ax_max).map(|ax| GrilleLumiere::poids_u(((ax as f32 + 0.5) * GRAIN as f32) / cw as f32)).collect();
         for ay in 0..ah as usize {
             let v = ((ay as f32 + 0.5) * GRAIN as f32) / demi;
+            let pv = GrilleLumiere::poids_v(v);
             let sy_a = ay * GRAIN;
             let sy_b = (sy_a + GRAIN).min(rh);
             let row_mat = ay * aw as usize;
-            for ax in ax_min..ax_max {
+            for (ax, &pu) in (ax_min..ax_max).zip(&colonnes) {
                 let mat = self.tampon[row_mat + ax];
-                let u = ((ax as f32 + 0.5) * GRAIN as f32) / cw as f32;
                 let k = match mat.mode {
-                    Mode::Mur => GrilleLumiere::lire(&grille.mur, u, v),
-                    Mode::Sol => GrilleLumiere::lire(&grille.sol, u, v),
-                    Mode::Plein => GrilleLumiere::lire(&grille.plein, u, v),
+                    Mode::Mur => GrilleLumiere::lire_pese(&grille.mur, pu, pv),
+                    Mode::Sol => GrilleLumiere::lire_pese(&grille.sol, pu, pv),
+                    Mode::Plein => GrilleLumiere::lire_pese(&grille.plein, pu, pv),
                     Mode::Lueur => [1.0, 1.0, 1.0],
                 };
                 let r = (mat.rgb[0] as f32 * k[0]).clamp(0.0, 255.0) as u32;

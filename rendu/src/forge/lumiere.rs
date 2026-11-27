@@ -33,12 +33,29 @@ impl GrilleLumiere {
     /// Lecture bilinéaire douce en coordonnées de forge `(u, v)`.
     #[inline]
     pub fn lire(carte: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
+        Self::lire_pese(carte, Self::poids_u(u), Self::poids_v(v))
+    }
+
+    /// La colonne de la grille sous `u` et son poids : ce que `lire` calcule, gardé d'un pixel à l'autre d'une même
+    /// colonne (Völund 5o, la projection de l'intérieur fin).
+    #[inline]
+    pub fn poids_u(u: f32) -> (usize, f32) {
         let fx = (u - 0.5).clamp(0.0, (YARD - 1) as f32);
-        let fy = (v - 0.5).clamp(0.0, (SH - 1) as f32);
         let x0 = (fx.floor() as i32).clamp(0, YARD - 2) as usize;
+        (x0, (fx - x0 as f32).clamp(0.0, 1.0))
+    }
+
+    /// La rangée de la grille sous `v` et son poids.
+    #[inline]
+    pub fn poids_v(v: f32) -> (usize, f32) {
+        let fy = (v - 0.5).clamp(0.0, (SH - 1) as f32);
         let y0 = (fy.floor() as i32).clamp(0, SH - 2) as usize;
-        let tx = (fx - x0 as f32).clamp(0.0, 1.0);
-        let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+        (y0, (fy - y0 as f32).clamp(0.0, 1.0))
+    }
+
+    /// La lecture bilinéaire aux poids déjà faits.
+    #[inline]
+    pub fn lire_pese(carte: &[[f32; 3]], (x0, tx): (usize, f32), (y0, ty): (usize, f32)) -> [f32; 3] {
         let w = YARD as usize;
         let c00 = carte[y0 * w + x0];
         let c10 = carte[y0 * w + x0 + 1];

@@ -197,9 +197,12 @@ impl Paysage {
         for y in 0..y1 {
             let source = &buf[(y / n) * c.w..(y / n + 1) * c.w];
             let ligne = &mut pixels[y * pw + x0..y * pw + x0 + large];
-            for (x, d) in ligne.iter_mut().enumerate() {
-                if *d >> 24 == 0 {
-                    *d = source[x / n];
+            // par blocs de `n` pixels d'écran, un pixel d'art chacun (Völund 5o : plus de division par pixel)
+            for (s, bloc) in source.iter().zip(ligne.chunks_mut(n)) {
+                for d in bloc {
+                    if *d >> 24 == 0 {
+                        *d = *s;
+                    }
                 }
             }
         }
@@ -1583,23 +1586,42 @@ fn grappe(t: &mut Toile, cx: f32, cy: f32, r: f32, c: Rgb, graine: i64) {
     // l'arbre prenait 4 ms d'une image de 7,5, identique au pixel près)
     // le tri se fait au carré de la distance, ses marges (0,81 et 1,13) couvrent l'écart d'arrondi avec `hypot`
     let (plein, vide) = ((r * 0.81).powi(2), (r * 1.13).powi(2));
+    // Völund 5o : la grappe prenait 1,8 ms des 5 ms d'une image de la forge. Ce qui ne change pas d'un pixel à l'autre
+    // sort de la boucle, au pixel près (empreinte_forge) : la couleur compactée une fois (`poser` à l'opacité 1 l'écrit
+    // telle quelle, quels que soient les paliers), les bornes déjà dans la toile, et les quatorze valeurs de `hasard` que
+    // les deux bruits lisent (`a` va de 0 à 1 : `a × 6` tombe sur les nœuds 0 à 7, `(a − 1) × 6` sur −6 à 1)
+    let teinte = pack(c);
+    let noeuds: [f64; 14] = std::array::from_fn(|k| hasard((k as i64 - 6) * 7 + graine));
+    let bruit = |x: f32| -> f32 {
+        let x = x as f64;
+        let i = x.floor();
+        let f = x - i;
+        let u = f * f * (3.0 - 2.0 * f);
+        let i = i as i64;
+        match (usize::try_from(i + 6), usize::try_from(i + 7)) {
+            (Ok(k), Ok(l)) if l < 14 => (noeuds[k] * (1.0 - u) + noeuds[l] * u) as f32,
+            _ => roule(x as f32, graine),
+        }
+    };
     for y in ya..yb {
+        let dy = y as f32 + 0.5 - cy;
+        let ligne = &mut t.px[y as usize * t.w..][..t.w];
         for x in xa..xb {
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let dx = x as f32 + 0.5 - cx;
             let d2 = dx * dx + dy * dy;
             if d2 >= vide {
                 continue;
             }
             if d2 < plein {
-                t.poser(x, y, c, 1.0);
+                ligne[x as usize] = teinte;
                 continue;
             }
             let d = dx.hypot(dy);
             let a = dy.atan2(dx) / (2.0 * PI) + 0.5;
             // cinq à sept bosses autour, le raccord en a = 0 fondu
-            let bosse = roule(a * 6.0, graine) * (1.0 - a) + roule((a - 1.0) * 6.0, graine) * a;
+            let bosse = bruit(a * 6.0) * (1.0 - a) + bruit((a - 1.0) * 6.0) * a;
             if d < r * (0.82 + 0.3 * bosse) {
-                t.poser(x, y, c, 1.0);
+                ligne[x as usize] = teinte;
             }
         }
     }
