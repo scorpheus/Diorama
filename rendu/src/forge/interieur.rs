@@ -269,36 +269,54 @@ impl Interieur {
         // Völund 5o : la colonne et la rangée de la grille, et leurs poids, faits une fois par colonne et par rangée
         // (la projection prenait 1 ms des 4 d'une image ; même calcul, au pixel près)
         let colonnes: Vec<(usize, f32)> = (ax_min..ax_max).map(|ax| GrilleLumiere::poids_u(((ax as f32 + 0.5) * GRAIN as f32) / cw as f32)).collect();
+        // les bords haut et bas de chaque colonne, par carte, faits une fois par rangée de la grille (`GrilleLumiere::bords`) :
+        // `vus` dit pour quelle rangée `y0` chacun est fait (0 : pas encore)
+        let n = colonnes.len();
+        let mut bords = vec![([0.0f32; 3], [0.0f32; 3]); 3 * n];
+        let mut vus = vec![0usize; 3 * n];
+        let mut couls = vec![0u32; n];
         for ay in 0..ah as usize {
             let v = ((ay as f32 + 0.5) * GRAIN as f32) / demi;
-            let pv = GrilleLumiere::poids_v(v);
+            let (y0, ty) = GrilleLumiere::poids_v(v);
             let sy_a = ay * GRAIN;
             let sy_b = (sy_a + GRAIN).min(rh);
             let row_mat = ay * aw as usize;
-            for (ax, &pu) in (ax_min..ax_max).zip(&colonnes) {
+            for (i, (ax, &pu)) in (ax_min..ax_max).zip(&colonnes).enumerate() {
                 let mat = self.tampon[row_mat + ax];
-                let k = match mat.mode {
-                    Mode::Mur => GrilleLumiere::lire_pese(&grille.mur, pu, pv),
-                    Mode::Sol => GrilleLumiere::lire_pese(&grille.sol, pu, pv),
-                    Mode::Plein => GrilleLumiere::lire_pese(&grille.plein, pu, pv),
-                    Mode::Lueur => [1.0, 1.0, 1.0],
+                let (m, carte) = match mat.mode {
+                    Mode::Mur => (0, &grille.mur),
+                    Mode::Sol => (1, &grille.sol),
+                    Mode::Plein => (2, &grille.plein),
+                    Mode::Lueur => (3, &grille.mur),
+                };
+                let k = if m == 3 {
+                    [1.0, 1.0, 1.0]
+                } else {
+                    let j = m * n + i;
+                    if vus[j] != y0 + 1 {
+                        bords[j] = GrilleLumiere::bords(carte, pu, y0);
+                        vus[j] = y0 + 1;
+                    }
+                    let (haut, bas) = bords[j];
+                    [haut[0] + (bas[0] - haut[0]) * ty, haut[1] + (bas[1] - haut[1]) * ty, haut[2] + (bas[2] - haut[2]) * ty]
                 };
                 let r = (mat.rgb[0] as f32 * k[0]).clamp(0.0, 255.0) as u32;
                 let g = (mat.rgb[1] as f32 * k[1]).clamp(0.0, 255.0) as u32;
                 let b = (mat.rgb[2] as f32 * k[2]).clamp(0.0, 255.0) as u32;
-                let coul = 0xFF00_0000 | (r << 16) | (g << 8) | b;
-
-                let rx_a = (ax * GRAIN) as i32 - dec_x;
-                let rx_b = rx_a + GRAIN as i32;
-                let px_a = rx_a.max(sx0 as i32) as usize;
-                let px_b = (rx_b.min(sx1 as i32)).max(0) as usize;
-                for sy in sy_a..sy_b {
-                    let dst_row = sy * w;
-                    for px in px_a..px_b {
-                        let d = &mut pixels[dst_row + px];
-                        if *d >> 24 == 0 {
-                            *d = coul;
-                        }
+                couls[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+            }
+            // la rangée de grains posée d'un balayage par rangée de pixels : le pixel `px` prend la couleur du grain
+            // `(px + dec_x) / GRAIN`, comme quand chaque grain posait ses `GRAIN × GRAIN` pixels
+            for sy in sy_a..sy_b {
+                let ligne = &mut pixels[sy * w..sy * w + sx1];
+                for px in sx0..sx1 {
+                    let d = &mut ligne[px];
+                    if *d >> 24 != 0 {
+                        continue;
+                    }
+                    let g = (px as i32 + dec_x) / GRAIN as i32;
+                    if g >= ax_min as i32 && (g as usize) < ax_max {
+                        *d = couls[g as usize - ax_min];
                     }
                 }
             }

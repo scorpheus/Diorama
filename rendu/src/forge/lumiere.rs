@@ -53,6 +53,24 @@ impl GrilleLumiere {
         (y0, (fy - y0 as f32).clamp(0.0, 1.0))
     }
 
+    /// Les deux bords de la lecture bilinéaire, `haut` sur la rangée `y0`, `bas` sur la suivante : `lire_pese` les
+    /// mêle ensuite par `ty`. Ils ne dépendent pas de `ty`, et les grains d'une même rangée de la grille les partagent
+    /// (Völund 5o, la projection de l'intérieur : mêmes opérations dans le même ordre, au pixel près).
+    #[inline]
+    pub fn bords(carte: &[[f32; 3]], (x0, tx): (usize, f32), y0: usize) -> ([f32; 3], [f32; 3]) {
+        let w = YARD as usize;
+        let c00 = carte[y0 * w + x0];
+        let c10 = carte[y0 * w + x0 + 1];
+        let c01 = carte[(y0 + 1) * w + x0];
+        let c11 = carte[(y0 + 1) * w + x0 + 1];
+        let (mut haut, mut bas) = ([0.0f32; 3], [0.0f32; 3]);
+        for k in 0..3 {
+            haut[k] = c00[k] + (c10[k] - c00[k]) * tx;
+            bas[k] = c01[k] + (c11[k] - c01[k]) * tx;
+        }
+        (haut, bas)
+    }
+
     /// La lecture bilinéaire aux poids déjà faits.
     #[inline]
     pub fn lire_pese(carte: &[[f32; 3]], (x0, tx): (usize, f32), (y0, ty): (usize, f32)) -> [f32; 3] {

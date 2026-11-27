@@ -120,6 +120,8 @@ pub struct Paysage {
     /// la part de forêt de chaque pixel du fond : les cascades passent derrière les sapins
     bois: Vec<u8>,
     buf: Vec<u32>,
+    /// ce que la roue du moulin sait de chaque pixel de son carré (`PixelRoue`)
+    roue: TableRoue,
     /// le pixel d'art, en pixels d'écran (0 : `GRAIN`)
     pub grain: usize,
 }
@@ -175,7 +177,7 @@ impl Paysage {
             oiseaux(&mut toile, &c, &sky, w, t);
             arbre(&mut toile, &c, &sky, plan, se, t);
             puits(&mut toile, &c, &sky, plan, se, t);
-            moulin(&mut toile, &c, &sky, plan, se, t, travail);
+            moulin(&mut toile, &mut self.roue, &c, &sky, plan, se, t, travail);
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
             if w.banquet && !gala {
                 banquet(&mut toile, &c, &sky, t);
@@ -197,7 +199,21 @@ impl Paysage {
         for y in 0..y1 {
             let source = &buf[(y / n) * c.w..(y / n + 1) * c.w];
             let ligne = &mut pixels[y * pw + x0..y * pw + x0 + large];
-            // par blocs de `n` pixels d'écran, un pixel d'art chacun (Völund 5o : plus de division par pixel)
+            // par blocs de `n` pixels d'écran, un pixel d'art chacun (Völund 5o : plus de division par pixel) ; au grain
+            // de deux, des paires sans branche que le compilateur peut vectoriser, le même choix pixel par pixel
+            if n == 2 {
+                let (paires, reste) = ligne.split_at_mut(large & !1);
+                for (s, p) in source.iter().zip(paires.chunks_exact_mut(2)) {
+                    p[0] = if p[0] >> 24 == 0 { *s } else { p[0] };
+                    p[1] = if p[1] >> 24 == 0 { *s } else { p[1] };
+                }
+                if let (Some(d), Some(s)) = (reste.first_mut(), source.get(large / 2)) {
+                    if *d >> 24 == 0 {
+                        *d = *s;
+                    }
+                }
+                continue;
+            }
             for (s, bloc) in source.iter().zip(ligne.chunks_mut(n)) {
                 for d in bloc {
                     if *d >> 24 == 0 {
@@ -1603,10 +1619,45 @@ fn grappe(t: &mut Toile, cx: f32, cy: f32, r: f32, c: Rgb, graine: i64) {
             _ => roule(x as f32, graine),
         }
     };
+    // la bosse est une moyenne des nœuds : l'anneau se resserre entre le plus bas et le plus haut d'entre eux
+    let (bas, haut) = noeuds.iter().fold((f64::MAX, f64::MIN), |(b, h), &n| (b.min(n), h.max(n)));
+    let (plein, vide) = (plein.max((r * (0.82 + 0.3 * bas as f32) * 0.9999).powi(2)), vide.min((r * (0.82 + 0.3 * haut as f32) * 1.0001).powi(2)));
+    // Völund 5o, suite : dans l'anneau, l'angle se prend d'abord par `atan2_vite` (écart sous 1e-5 radian, compté ici
+    // 5e-5 de tour) et la distance par `sqrt`. La bosse ne varie que de `pente` par tour : le bord rendu ne peut
+    // différer que dans une marge de `r × (0,3 × pente × 5e-5 + 3e-5)`, où seul le calcul exact d'avant tranche. Au
+    // pixel près (empreinte_forge) : les grappes passent de 1,06 à 0,66 ms par image.
+    let pas = noeuds.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f64, f64::max);
+    let pente = (9.0 * pas + (haut - bas)) as f32;
+    let marge = r * (0.3 * pente * 5e-5 + 3e-5);
+    // le tour en `SECTEURS` parts : sur chacune (élargie de l'écart de l'angle rapide), la bosse reste à `pente × demi-part`
+    // de sa valeur au milieu ; d'où un disque plein et un disque vide par part, et l'anneau fin réduit à leur entre-deux
+    const SECTEURS: usize = 128;
+    let demi_part = 0.5 / SECTEURS as f32 + 5e-5;
+    let parts: [(f32, f32); SECTEURS] = std::array::from_fn(|k| {
+        let a = (k as f32 + 0.5) / SECTEURS as f32;
+        let b = bruit(a * 6.0) * (1.0 - a) + bruit((a - 1.0) * 6.0) * a;
+        let (lo, hi) = ((b - pente * demi_part).max(bas as f32), (b + pente * demi_part).min(haut as f32));
+        ((r * (0.82 + 0.3 * lo) * 0.9999).powi(2).max(plein), (r * (0.82 + 0.3 * hi) * 1.0001).powi(2).min(vide))
+    });
+    // par rangée, ce qui est sûrement dans le disque plein se remplit d'un trait, ce qui est sûrement hors du disque vide
+    // ne se visite pas : à un centième de pixel des deux bords près, le tri de chaque pixel reste celui d'avant
+    let (rp, rv) = (plein.sqrt(), vide.sqrt());
     for y in ya..yb {
         let dy = y as f32 + 0.5 - cy;
         let ligne = &mut t.px[y as usize * t.w..][..t.w];
-        for x in xa..xb {
+        if dy.abs() >= rv + 0.01 {
+            continue;
+        }
+        let ev = (vide - dy * dy).max(0.0).sqrt() + 0.01;
+        let (va, vb) = (((cx - ev - 0.5).floor() as i32).max(xa), ((cx + ev - 0.5).ceil() as i32 + 1).min(xb));
+        let ep = if dy.abs() < rp - 0.01 { (plein - dy * dy).max(0.0).sqrt() - 0.01 } else { -1.0 };
+        // les x dont le centre est à moins de `ep` de `cx`
+        let (pa, pb) = if ep > 0.0 { (((cx - ep - 0.5).ceil() as i32).max(va), ((cx + ep - 0.5).floor() as i32 + 1).min(vb)) } else { (va, va) };
+        let (pa, pb) = if pb > pa { (pa, pb) } else { (va, va) };
+        if pb > pa {
+            ligne[pa as usize..pb as usize].fill(teinte);
+        }
+        for x in (va..pa).chain(pb.max(va)..vb) {
             let dx = x as f32 + 0.5 - cx;
             let d2 = dx * dx + dy * dy;
             if d2 >= vide {
@@ -1616,14 +1667,54 @@ fn grappe(t: &mut Toile, cx: f32, cy: f32, r: f32, c: Rgb, graine: i64) {
                 ligne[x as usize] = teinte;
                 continue;
             }
-            let d = dx.hypot(dy);
-            let a = dy.atan2(dx) / (2.0 * PI) + 0.5;
-            // cinq à sept bosses autour, le raccord en a = 0 fondu
-            let bosse = bruit(a * 6.0) * (1.0 - a) + bruit((a - 1.0) * 6.0) * a;
-            if d < r * (0.82 + 0.3 * bosse) {
+            let av = (atan2_vite(dy, dx) / (2.0 * PI) + 0.5).clamp(0.0, 1.0);
+            let (pk, vk) = parts[((av * SECTEURS as f32) as usize).min(SECTEURS - 1)];
+            if d2 >= vk {
+                continue;
+            }
+            if d2 < pk {
+                ligne[x as usize] = teinte;
+                continue;
+            }
+            let ecart = d2.sqrt() - r * (0.82 + 0.3 * (bruit(av * 6.0) * (1.0 - av) + bruit((av - 1.0) * 6.0) * av));
+            let dedans = if ecart.abs() > marge {
+                ecart < 0.0
+            } else {
+                let d = dx.hypot(dy);
+                let a = dy.atan2(dx) / (2.0 * PI) + 0.5;
+                // cinq à sept bosses autour, le raccord en a = 0 fondu
+                let bosse = bruit(a * 6.0) * (1.0 - a) + bruit((a - 1.0) * 6.0) * a;
+                d < r * (0.82 + 0.3 * bosse)
+            };
+            if dedans {
                 ligne[x as usize] = teinte;
             }
         }
+    }
+}
+
+/// `atan2` à moins de 1e-5 radian : un polynôme minimax sur l'octant, replié par symétries (Völund 5o, l'anneau des
+/// grappes). Même convention que `f32::atan2` : de −π à π, π sur la demi-droite des x négatifs.
+#[inline]
+fn atan2_vite(y: f32, x: f32) -> f32 {
+    let (ax, ay) = (x.abs(), y.abs());
+    let (lo, hi) = if ax < ay { (ax, ay) } else { (ay, ax) };
+    if hi == 0.0 {
+        return 0.0;
+    }
+    let q = lo / hi;
+    let s = q * q;
+    let mut a = q * (0.999_977_26 + s * (-0.332_623_47 + s * (0.193_543_46 + s * (-0.116_432_87 + s * (0.052_653_32 + s * -0.011_721_20)))));
+    if ay > ax {
+        a = PI / 2.0 - a;
+    }
+    if x < 0.0 {
+        a = PI - a;
+    }
+    if y < 0.0 {
+        -a
+    } else {
+        a
     }
 }
 
@@ -1677,10 +1768,26 @@ fn puits(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f
     }
 }
 
+/// Ce que la roue du moulin sait d'un pixel de son carré sans le temps : sa distance au moyeu, son angle, son
+/// éclairage, le remplissage d'un godet à cet angle, son écart horizontal. La roue tourne (`tour`), pas ses pixels :
+/// calculés une fois par géométrie, avec les mêmes expressions, ils rendent la roue au pixel près (Völund 5o, 27-11 :
+/// atan2, hypot, cos et deux f64 par pixel et par image, 0,44 ms).
+#[derive(Clone, Copy)]
+struct PixelRoue {
+    d: f32,
+    th: f32,
+    eclaire: f32,
+    creux: f32,
+    du: f32,
+}
+
+/// La table du carré de la roue, et la géométrie qui l'a faite.
+type TableRoue = (Vec<u32>, Vec<PixelRoue>);
+
 /// La roue du moulin et le canal de pierre de l'aqueduc : la jante, les rayons, les palettes, le moyeu ; le bief de
 /// pierre moussue et son eau qui court, le filet qui tombe du bec, les débords, les éclaboussures, l'étang et les roseaux.
 #[allow(clippy::too_many_arguments)]
-fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, travail: bool) {
+fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, travail: bool) {
     let Some(cx) = plan.wheel else { return };
     let cx = cx as f32 + 0.5;
     let hiver = se == Saison::Hiver;
@@ -1694,15 +1801,54 @@ fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: 
     let e = 1.0 / c.demi;
     let _net = |d: f32| palier((d / e + 0.5).clamp(0.0, 1.0));
     let dir_lum = sky.cote;
+    let cle = vec![xa as u32, xb as u32, ya as u32, yb as u32, c.from.to_bits(), c.cw.to_bits(), c.demi.to_bits(), cx.to_bits(), cy.to_bits(), r.to_bits()];
+    let largeur = (xb - xa).max(0) as usize;
+    let table = {
+        let t = &mut *roue;
+        if t.0 != cle {
+            let mut v = Vec::with_capacity(largeur * (yb - ya).max(0) as usize);
+            for y in ya..yb {
+                let dv = (y as f32 + 0.5) / c.demi - cy;
+                for x in xa..xb {
+                    let du = c.from + (x as f32 + 0.5) / c.cw - cx;
+                    let d = du.hypot(dv);
+                    let th = dv.atan2(du);
+                    let eclaire = 0.85 + 0.25 * (-(th + PI * 0.75)).cos() * 0.5;
+                    let creux = cour::fill(cour::down(th as f64)) as f32;
+                    v.push(PixelRoue { d, th, eclaire, creux, du });
+                }
+            }
+            *t = (cle, v);
+        }
+        std::mem::take(&mut t.1)
+    };
+    // les couleurs de la roue sous la lumière de l'heure, faites une fois par image et non par pixel
+    let l_1e1008 = lit(0x1e1008);
+    let l_a8743e = lit(0xa8743e);
+    let l_b8844a = lit(0xb8844a);
+    let l_3a2214 = lit(0x3a2214);
+    let l_4a2c16 = lit(0x4a2c16);
+    let l_4a4e5c = lit(0x4a4e5c);
+    let l_4fa8e6 = lit(0x4fa8e6);
+    let l_5a5e6a = lit(0x5a5e6a);
+    let l_6a4228 = lit(0x6a4228);
+    let l_7a4a24 = lit(0x7a4a24);
+    let l_8a5a2e = lit(0x8a5a2e);
+    let l_9a6a38 = lit(0x9a6a38);
+    let l_9aa0b0 = lit(0x9aa0b0);
+    let l_b07a40 = lit(0xb07a40);
+    let l_c8ccd8 = lit(0xc8ccd8);
+    let l_dff6ff = lit(0xdff6ff);
+    let l_f2f6fa = lit(0xf2f6fa);
     for y in ya..yb {
         let dv = (y as f32 + 0.5) / c.demi - cy;
         for x in xa..xb {
-            let du = c.from + (x as f32 + 0.5) / c.cw - cx;
-            let d = du.hypot(dv);
+            let p = table[(y - ya) as usize * largeur + (x - xa) as usize];
+            let d = p.d;
             if d > r + 2.2 {
                 continue;
             }
-            let th = dv.atan2(du);
+            let th = p.th;
             let ang = th + tour;
             let pres = |n: f32| {
                 let s = 2.0 * PI / n;
@@ -1711,32 +1857,32 @@ fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: 
             };
             let i = y as usize * t.w + x as usize;
             let mut col = unpack(t.px[i]);
-            let eclaire = 0.85 + 0.25 * (-(th + PI * 0.75)).cos() * 0.5;
+            let eclaire = p.eclaire;
             // une bande de bois ou de fer : son bord tourné vers le haut éclairé, l'autre dans l'ombre, d'un pixel
-            let bande = |d0: f32, d1: f32, base: u32, clair: u32, sombre: u32| {
+            let bande = |d0: f32, d1: f32, base: Rgb, clair: Rgb, sombre: Rgb| {
                 let (bas, haut) = if dv < 0.0 { (d0, d1) } else { (d1, d0) };
                 if (d - haut).abs() < e {
-                    fois(lit(clair), eclaire)
+                    fois(clair, eclaire)
                 } else if (d - bas).abs() < e {
-                    fois(lit(sombre), eclaire)
+                    fois(sombre, eclaire)
                 } else {
-                    fois(lit(base), eclaire)
+                    fois(base, eclaire)
                 }
             };
-            let cerne = lit(0x1e1008);
+            let cerne = l_1e1008;
             let (r_int, r_god, r_jan, r_fer, r_pal) = (r - 2.7, r - 1.9, r - 0.1, r + 0.6, r + 0.95);
             if d < 1.45 {
                 // le moyeu de fer et son collier de bois, six boulons, l'axe
                 col = if d > 1.45 - e {
                     cerne
                 } else if d > 1.0 {
-                    bande(1.0, 1.45, 0x6a4228, 0x9a6a38, 0x3a2214)
+                    bande(1.0, 1.45, l_6a4228, l_9a6a38, l_3a2214)
                 } else if d < 0.34 {
-                    lit(0x9aa0b0)
+                    l_9aa0b0
                 } else if (d - 0.68).abs() < 0.2 && pres(6.0) < 0.2 {
-                    lit(0xc8ccd8)
+                    l_c8ccd8
                 } else {
-                    fois(lit(0x4a4e5c), eclaire)
+                    fois(l_4a4e5c, eclaire)
                 };
             } else if d < r_int {
                 // huit rais, un liseré clair du côté du jour, cernés
@@ -1744,13 +1890,13 @@ fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: 
                 let a8 = ang.rem_euclid(sr);
                 let q = if a8 < sr * 0.5 { a8 } else { a8 - sr } * d;
                 if q.abs() < 0.42 {
-                    col = if q * dir_lum.signum() > 0.18 { fois(lit(0x9a6a38), eclaire) } else if q * dir_lum.signum() < -0.18 { fois(lit(0x4a2c16), eclaire) } else { fois(lit(0x7a4a24), eclaire) };
+                    col = if q * dir_lum.signum() > 0.18 { fois(l_9a6a38, eclaire) } else if q * dir_lum.signum() < -0.18 { fois(l_4a2c16, eclaire) } else { fois(l_7a4a24, eclaire) };
                 } else if q.abs() < 0.42 + e {
                     col = mix(col, cerne, 0.8);
                 }
             } else if d < r_god {
                 // l'anneau intérieur, planches jointes
-                col = if d < r_int + e { cerne } else { bande(r_int, r_god, 0x7a4a24, 0xa8743e, 0x4a2c16) };
+                col = if d < r_int + e { cerne } else { bande(r_int, r_god, l_7a4a24, l_a8743e, l_4a2c16) };
                 if pres(12.0) < 0.12 {
                     col = cerne;
                 }
@@ -1758,29 +1904,29 @@ fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: 
                 // les godets, entre les deux anneaux
                 let penche = ang - (d - r_god) * 0.22;
                 let ag = penche.rem_euclid(pas) * d;
-                let creux = cour::fill(cour::down(th as f64)) as f32;
-                col = fois(lit(0x3a2214), eclaire);
+                let creux = p.creux;
+                col = fois(l_3a2214, eclaire);
                 if !hiver && creux > 0.05 && ag > 0.4 && ag < 0.4 + creux * pas * d * 0.75 && d > r_jan - 0.4 - creux * 1.4 {
-                    col = if ag > 0.4 + creux * pas * d * 0.75 - e { lit(0xdff6ff) } else { lit(0x4fa8e6) };
+                    col = if ag > 0.4 + creux * pas * d * 0.75 - e { l_dff6ff } else { l_4fa8e6 };
                 }
                 if ag < 0.4 {
-                    col = if ag < 0.4 - e { fois(lit(0x8a5a2e), eclaire) } else { fois(lit(0xb07a40), eclaire) };
+                    col = if ag < 0.4 - e { fois(l_8a5a2e, eclaire) } else { fois(l_b07a40, eclaire) };
                 }
             } else if d < r_fer {
                 // la jante extérieure, ses joints décalés d'un demi-godet ; la neige sur le haut, l'hiver
-                col = bande(r_jan, r_fer, 0x8a5a2e, 0xb8844a, 0x4a2c16);
+                col = bande(r_jan, r_fer, l_8a5a2e, l_b8844a, l_4a2c16);
                 if (ang + pas * 0.5).rem_euclid(pas) * d < 0.12 {
                     col = cerne;
                 }
             } else if d < r_pal {
                 // le cercle de fer, ses rivets
-                col = if pres(16.0) < 0.2 { lit(0xc8ccd8) } else { fois(lit(0x5a5e6a), eclaire) };
+                col = if pres(16.0) < 0.2 { l_c8ccd8 } else { fois(l_5a5e6a, eclaire) };
                 if hiver && dv < -r * 0.55 {
-                    col = lit(0xf2f6fa);
+                    col = l_f2f6fa;
                 }
             } else if pres(10.0) < 0.36 && d < r + 1.7 {
                 // le bout des cloisons, qui dépasse
-                col = if d > r + 1.7 - e { cerne } else { fois(lit(0x6a4228), eclaire) };
+                col = if d > r + 1.7 - e { cerne } else { fois(l_6a4228, eclaire) };
             } else if pres(10.0) < 0.36 + e && d < r + 1.7 {
                 col = mix(col, cerne, 0.7);
             }
@@ -1791,13 +1937,13 @@ fn moulin(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: 
     let surface = 27.15;
     for y in (c.y(surface) as i32).max(ya)..yb {
         for x in xa..xb {
-            let du = c.from + (x as f32 + 0.5) / c.cw - cx;
-            let dv = (y as f32 + 0.5) / c.demi - cy;
-            if du.hypot(dv) < r + 2.2 && du > -8.3 {
+            let p = table[(y - ya) as usize * largeur + (x - xa) as usize];
+            if p.d < r + 2.2 && p.du > -8.3 {
                 t.poser(x, y, lit(if hiver { 0xd8ecf6 } else { 0x4f9ccc }), if hiver { 0.9 } else { 0.62 });
             }
         }
     }
+    roue.1 = table;
     // le canal de pierre taillée de l'aqueduc, son parapet moussu, son bec sculpté et l'eau qui court
     let (b0, b1) = (cx - 1.7, c.to + 1.0);
     t.poly(&[(c.x(b0), c.y(10.95)), (c.x(b1), c.y(10.95)), (c.x(b1), c.y(12.0)), (c.x(b0), c.y(12.0))], lit(0x746e82), 1.0);
