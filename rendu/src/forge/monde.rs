@@ -247,6 +247,9 @@ pub struct Monde {
     /// Le rat rod de la cour (Völund, ENRICHIR_20261201.md, 9) ; rien : pas de rat rod.
     #[serde(default)]
     pub rod: Option<RatRod>,
+    /// La soupape de la machine à vapeur (Völund, ENRICHIR_20261201.md, 10) : depuis combien de tics un outil a fini.
+    #[serde(default)]
+    pub soupape: Option<i64>,
 }
 
 impl Default for Monde {
@@ -307,6 +310,7 @@ impl Default for Monde {
             perso: None,
             cable: None,
             rod: None,
+            soupape: None,
         }
     }
 }

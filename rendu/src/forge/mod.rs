@@ -505,6 +505,9 @@ impl Monde {
         if let Some(a) = w.cable.as_mut() {
             *a += e;
         }
+        if let Some(a) = w.soupape.as_mut() {
+            *a += e;
+        }
         if let Some(r) = w.rod.as_mut() {
             for a in [r.repos.as_mut(), r.gaz.as_mut(), r.cale.as_mut(), r.reprise.as_mut().map(|x| &mut x.0)].into_iter().flatten() {
                 *a += e;

@@ -321,6 +321,9 @@ impl Interieur {
             peindre_foyer_et_soufflet(&mut c, monde, pose, tick);
             peindre_enclume_et_accessoires(&mut c, monde, pose, tick);
             peindre_chandelles_poudlard(&mut c, monde.clock);
+            if let Some(age) = monde.soupape {
+                peindre_soupape(&mut c, age as f32 * super::TIC);
+            }
         }
 
         // Projection éclairée sur `pixels`, uniquement sous les cellules transparentes (`*d >> 24 == 0`).
@@ -1601,6 +1604,88 @@ fn peindre_machine_vapeur(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
     }
 }
 
+/// La soupape (ENRICHIR_20261201.md, 10 ; planche_enrichir.html, « La soupape »), `e` secondes après la fin d'un
+/// outil : un jet blanc bref au sifflet de la machine à vapeur, puis des volutes translucides qui montent, s'élargissent,
+/// tournent un peu et s'effacent en 3 s, teintées d'orange du côté du foyer ; derrière elles, l'air tremble comme
+/// au-dessus de la lave des onglets (chaque rangée décalée d'une fraction de pixel). Au pixel, mêlée à ce qui est peint
+/// dessous : ni rond opaque, ni dégradé empilé.
+fn peindre_soupape(c: &mut Canevas, e: f32) {
+    const VIE: f32 = 3.2;
+    if !(0.0..VIE).contains(&e) {
+        return;
+    }
+    let (px, haut) = (c.ax(52.6), c.ay(17.8));
+    let (sx, sy) = (px as f32 + 0.5, (haut - 9) as f32);
+    // l'air qui tremble au-dessus du sifflet : monte vite, s'apaise avec la vapeur
+    let force = (e / 0.4).min(1.0) * (1.0 - ((e - 1.0) / 2.2).clamp(0.0, 1.0));
+    if force > 0.02 {
+        let (y0, y1) = (haut - 40, haut - 8);
+        let (x0, x1) = ((px - 12).max(1), (px + 12).min(c.aw - 2));
+        for y in y0.max(0)..y1.min(c.ah) {
+            let v = 1.0 - ((y - (y0 + y1) / 2) as f32).abs() / ((y1 - y0) as f32 / 2.0);
+            let dx = (y as f32 * 0.9 - e * 20.0).sin() * 0.7 * force * v.max(0.0);
+            if dx.abs() < 0.05 {
+                continue;
+            }
+            let ligne: Vec<Mat> = (0..c.aw).map(|x| c.buf[(y * c.aw + x) as usize]).collect();
+            for x in x0..x1 {
+                let src = x as f32 - dx;
+                let (i, f) = (src.floor() as i32, src - src.floor());
+                let (a, b) = (ligne[i.clamp(0, c.aw - 1) as usize], ligne[(i + 1).clamp(0, c.aw - 1) as usize]);
+                let k = (y * c.aw + x) as usize;
+                c.buf[k].rgb = melange(a.rgb, b.rgb, f);
+            }
+        }
+    }
+    // une nappe : chaque pixel du disque se mêle à ce qui est dessous, de moins en moins vers le bord
+    let mut nappe = |cx: f32, cy: f32, r: f32, a: f32, lueur: bool| {
+        let ri = r.ceil() as i32 + 1;
+        for dy in -ri..=ri {
+            for dx in -ri..=ri {
+                let (fx, fy) = (dx as f32 + 0.5 - (cx - cx.floor()), dy as f32 + 0.5 - (cy - cy.floor()));
+                let q = (fx * fx + fy * fy).sqrt() / r;
+                if q >= 1.0 {
+                    continue;
+                }
+                let (x, y) = (cx.floor() as i32 + dx, cy.floor() as i32 + dy);
+                if x < 0 || y < 0 || x >= c.aw || y >= c.ah {
+                    continue;
+                }
+                // blanche, teintée d'orange côté foyer (à gauche, vers le feu)
+                let orange = (-fx / r).clamp(0.0, 1.0) * 0.45;
+                let col = melange([244, 246, 250], [255, 176, 112], orange);
+                let k = (y * c.aw + x) as usize;
+                let m = c.buf[k];
+                c.buf[k] = Mat { rgb: melange(m.rgb, col, a * (1.0 - q).powf(1.3)), mode: if lueur || m.mode == Mode::Lueur { Mode::Lueur } else { Mode::Sol } };
+            }
+        }
+    };
+    // le jet : un trait blanc qui jaillit droit du sifflet, bref, qui brille de lui-même
+    if e < 0.4 {
+        let long = (e / 0.12).min(1.0) * 12.0;
+        let a = if e < 0.25 { 0.95 } else { 0.95 * (0.4 - e) / 0.15 };
+        for i in 0..long as i32 {
+            nappe(sx, sy - i as f32, 1.1 - i as f32 * 0.03, a * (1.0 - i as f32 / 14.0), true);
+        }
+    }
+    // les volutes : nées l'une après l'autre au début, elles montent en ralentissant, tournent, s'élargissent
+    for k in 0..7 {
+        let age = e - 0.05 - k as f32 * 0.13;
+        let vie = VIE - 0.05 - k as f32 * 0.13;
+        if age <= 0.0 || age >= vie {
+            continue;
+        }
+        let t = age / vie;
+        let a = 0.42 * if t < 0.12 { t / 0.12 } else { 1.0 - (t - 0.12) / 0.88 };
+        let d = 1.0 - (-1.1 * age).exp();
+        let ph = k as f32 * 1.7;
+        let tourne = (ph + age * 1.8).sin() * (1.5 + 2.5 * t);
+        let cx = sx + tourne - 3.0 * d + (k as f32 - 3.0) * 0.6 * d;
+        let cy = sy - 1.0 - 16.0 * d - k as f32 * 0.8 * d;
+        nappe(cx, cy, 1.4 + 3.4 * age, a, false);
+    }
+}
+
 /// Un engrenage de `n` dents carrées au rayon `r` tourné de `rot`, éclairé d'en haut à gauche, à `trous` ajours ronds.
 #[allow(clippy::too_many_arguments)]
 fn engrenage(c: &mut Canevas, cx: i32, cy: i32, r: i32, n: f32, rot: f32, metal: [u8; 3], trous: i32) {
@@ -2448,4 +2533,23 @@ pub fn peindre_chapeau_acteur(
     }
 
     (l_min < r_max && t_min < b_max).then_some((l_min, t_min, r_max, b_max))
+}
+
+#[cfg(test)]
+mod essais_soupape {
+    use super::*;
+
+    /// La soupape souffle au-dessus du sifflet pendant 3,2 s, et ne touche à rien d'autre ensuite.
+    #[test]
+    fn la_soupape_souffle_puis_se_tait() {
+        let (aw, ah) = (300, 160);
+        let mut buf = vec![Mat::default(); aw * ah];
+        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5 };
+        peindre_soupape(&mut c, 1.0);
+        assert!(buf.iter().any(|m| m.rgb != Mat::default().rgb), "la vapeur se voit");
+        let mut buf = vec![Mat::default(); aw * ah];
+        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5 };
+        peindre_soupape(&mut c, 3.3);
+        assert!(buf.iter().all(|m| m.rgb == Mat::default().rgb));
+    }
 }
