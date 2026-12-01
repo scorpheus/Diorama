@@ -200,6 +200,8 @@ pub struct CourGpu<'a> {
     pub arbre_version: u64,
     pub balance: paysage::ArbreGpu,
     pub haut: &'a [u32],
+    /// la roue du moulin pour son shader : sa table (et sa version), et la roue de l'image
+    pub roue: Option<(&'a [[f32; 4]], u64, paysage::RoueGpu)>,
 }
 
 /// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
@@ -627,7 +629,13 @@ impl SceneForge {
                 sh: SH,
             }),
             cour: self.paysage.place.map(|p| (self.paysage.art(), p)),
-            cour_gpu: self.paysage.place.filter(|_| self.paysage.coupee).map(|_| CourGpu { arbre: &self.paysage.arbre, arbre_version: self.paysage.arbre_version, balance: self.paysage.balance, haut: &self.paysage.haut }),
+            cour_gpu: self.paysage.place.filter(|_| self.paysage.coupee).map(|_| CourGpu {
+                arbre: &self.paysage.arbre,
+                arbre_version: self.paysage.arbre_version,
+                balance: self.paysage.balance,
+                haut: &self.paysage.haut,
+                roue: self.paysage.roue_gpu.roue.map(|r| (&self.paysage.roue_gpu.table[..], self.paysage.roue_gpu.version, r)),
+            }),
             sur: &self.sur,
             sur_sales: &self.sur_sales,
             ajout: &self.ajout,

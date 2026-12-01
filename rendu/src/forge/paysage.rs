@@ -136,6 +136,8 @@ pub struct Paysage {
     arbre_cle: Option<(Vec<i64>, i32, u64)>,
     pub haut: Vec<u32>,
     pub balance: ArbreGpu,
+    /// la roue du moulin, que le GPU fait tourner
+    pub roue_gpu: RoueSortie,
 }
 
 impl Paysage {
@@ -215,6 +217,9 @@ impl Paysage {
         buf.clear();
         buf.extend_from_slice(&self.fond);
         let coupee = self.coupee;
+        if !coupee {
+            self.roue_gpu.roue = None;
+        }
         if coupee {
             // la forme de l'arbre au repos, refaite quand la cour ou la saison changent
             let cle_arbre = (cle_complete(&self.cle), plan.tree.0, plan.tree.1.to_bits());
@@ -246,7 +251,7 @@ impl Paysage {
             };
             arbre(&mut toile, &c, &sky, plan, se, t, if coupee { Partie::Vivant } else { Partie::Tout });
             puits(&mut toile, &c, &sky, plan, se, t);
-            moulin(&mut toile, &mut self.roue, &c, &sky, plan, se, t, travail);
+            moulin(&mut toile, &mut self.roue, if coupee { Some(&mut self.roue_gpu) } else { None }, &c, &sky, plan, se, t, travail);
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
             if w.banquet && !gala {
                 banquet(&mut toile, &c, &sky, t);
@@ -1983,10 +1988,42 @@ struct PixelRoue {
 /// La table du carré de la roue, et la géométrie qui l'a faite.
 type TableRoue = (Vec<u32>, Vec<PixelRoue>);
 
+/// La roue du moulin telle que le GPU la refait (§15.144, étape 5) : son carré dans la cour à la résolution d'art
+/// (`xa`, `ya`, `w` × `h`), sa géométrie, son tour, le côté du jour, l'hiver, et ses dix-sept couleurs à la lumière de
+/// l'heure (dans l'ordre du shader `ROUE` de Völund).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RoueGpu {
+    pub xa: i32,
+    pub ya: i32,
+    pub w: i32,
+    pub h: i32,
+    pub cy: f32,
+    pub r: f32,
+    pub e: f32,
+    pub pas: f32,
+    pub tour: f32,
+    pub dir: f32,
+    pub hiver: bool,
+    pub demi: f32,
+    pub couleurs: [[f32; 3]; 17],
+}
+
+/// Ce que la roue laisse au GPU : sa table par pixel (distance, angle, éclairage, godet), refaite quand la géométrie
+/// change (`version` avance alors), et la roue de la dernière image.
+#[derive(Default)]
+pub struct RoueSortie {
+    pub table: Vec<[f32; 4]>,
+    pub version: u64,
+    pub roue: Option<RoueGpu>,
+}
+
 /// La roue du moulin et le canal de pierre de l'aqueduc : la jante, les rayons, les palettes, le moyeu ; le bief de
 /// pierre moussue et son eau qui court, le filet qui tombe du bec, les débords, les éclaboussures, l'étang et les roseaux.
 #[allow(clippy::too_many_arguments)]
-fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, travail: bool) {
+fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, travail: bool) {
+    if let Some(g) = gpu.as_mut() {
+        g.roue = None;
+    }
     let Some(cx) = plan.wheel else { return };
     let cx = cx as f32 + 0.5;
     let hiver = se == Saison::Hiver;
@@ -2002,6 +2039,7 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Pla
     let dir_lum = sky.cote;
     let cle = vec![xa as u32, xb as u32, ya as u32, yb as u32, c.from.to_bits(), c.cw.to_bits(), c.demi.to_bits(), cx.to_bits(), cy.to_bits(), r.to_bits()];
     let largeur = (xb - xa).max(0) as usize;
+    let refaite = roue.0 != cle;
     let table = {
         let t = &mut *roue;
         if t.0 != cle {
@@ -2039,7 +2077,16 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Pla
     let l_c8ccd8 = lit(0xc8ccd8);
     let l_dff6ff = lit(0xdff6ff);
     let l_f2f6fa = lit(0xf2f6fa);
-    for y in ya..yb {
+    // pour le GPU, la roue en nombres : le shader `ROUE` fait la boucle qui suit (§15.144, étape 5)
+    if let Some(g) = gpu.as_mut() {
+        if refaite || g.table.len() != table.len() {
+            g.table = table.iter().map(|p| [p.d, p.th, p.eclaire, p.creux]).collect();
+            g.version += 1;
+        }
+        let couleurs = [l_1e1008, l_6a4228, l_9a6a38, l_3a2214, l_9aa0b0, l_c8ccd8, l_4a4e5c, l_4a2c16, l_7a4a24, l_a8743e, l_dff6ff, l_4fa8e6, l_8a5a2e, l_b07a40, l_b8844a, l_5a5e6a, l_f2f6fa];
+        g.roue = Some(RoueGpu { xa, ya, w: largeur as i32, h: (yb - ya).max(0), cy, r, e, pas, tour, dir: dir_lum.signum(), hiver, demi: c.demi, couleurs });
+    }
+    for y in if gpu.is_some() { yb..yb } else { ya..yb } {
         let dv = (y as f32 + 0.5) / c.demi - cy;
         for x in xa..xb {
             let p = table[(y - ya) as usize * largeur + (x - xa) as usize];
