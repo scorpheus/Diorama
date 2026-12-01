@@ -97,6 +97,53 @@ fn aplatir_dans(pixels: &mut [u32], cellules: &[u32], w: usize, h: usize, couche
     }
 }
 
+/// Les cellules qui changent de `avant` à `cells` (`cols` par rangée, `cw` × `ch` pixels), en rectangles : les suites
+/// d'une rangée, prolongées sur la rangée d'en dessous quand elles y sont les mêmes. Toutes, sans `avant`.
+fn cellules_changees(cells: &[u32], avant: Option<&[u32]>, cols: usize, cw: i32, ch: i32) -> Vec<(i32, i32, i32, i32)> {
+    let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let rows = cells.len() / 3 / cols.max(1);
+    let mut dessus: Vec<usize> = Vec::new();
+    for row in 0..rows {
+        let mut ici = Vec::new();
+        let mut debut: Option<usize> = None;
+        for col in 0..=cols {
+            let change = col < cols && {
+                let n = row * cols + col;
+                avant.is_none_or(|a| a.get(3 * n..3 * n + 3) != Some(&cells[3 * n..3 * n + 3]))
+            };
+            match (change, debut) {
+                (true, None) => debut = Some(col),
+                (false, Some(d)) => {
+                    debut = None;
+                    let (x0, x1, y) = (d as i32 * cw, col as i32 * cw, row as i32 * ch);
+                    if let Some(&i) = dessus.iter().find(|&&i| rects[i].0 == x0 && rects[i].2 == x1 && rects[i].3 == y) {
+                        rects[i].3 += ch;
+                        ici.push(i);
+                    } else {
+                        rects.push((x0, y, x1, y + ch));
+                        ici.push(rects.len() - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        dessus = ici;
+    }
+    rects
+}
+
+/// Les couches de la dernière image faite en couches (§15.144), telles que Völund les pose sur le GPU : les cellules
+/// (et ce qui en a changé), l'intérieur et la cour à la résolution d'art, et les rectangles du dessus, où l'image finie
+/// fait foi (sprites, lumière, détails fins de la pièce).
+#[allow(dead_code)]
+pub struct Couches<'a> {
+    pub cellules: &'a [u32],
+    pub cellules_zones: &'a [(i32, i32, i32, i32)],
+    pub interieur: Option<(&'a [u32], PlaceArt)>,
+    pub cour: Option<(&'a [u32], PlaceArt)>,
+    pub dessus: &'a [(i32, i32, i32, i32)],
+}
+
 /// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
 pub const COUCHES: [&str; 8] = ["forge:image", "forge:cellules", "forge:interieur", "forge:cour", "forge:belvedere", "forge:sprites", "forge:lumiere", "forge:aplatir"];
 /// Le temps passé dans chaque couche depuis le lancement, en ns : Völund le montre dans `ctl compteurs`.
@@ -472,6 +519,10 @@ pub struct SceneForge {
     en_couches: bool,
     /// ce que les sprites et la lumière ont peint à la dernière image : effacé à celle-ci
     dessus_avant: Option<(i32, i32, i32, i32)>,
+    /// les cellules repeintes à la dernière image
+    cellules_zones: Vec<(i32, i32, i32, i32)>,
+    /// les rectangles du dessus de la dernière image : sprites, lumière, et chaque détail fin de la pièce
+    dessus: Vec<(i32, i32, i32, i32)>,
 }
 
 impl SceneForge {
@@ -481,7 +532,22 @@ impl SceneForge {
     }
 
     pub fn new() -> Self {
-        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None }
+        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), dessus: Vec::new() }
+    }
+
+    /// Les couches de la dernière image, si elle a été faite en couches (hors Galadriel et Route du Rhum).
+    #[allow(dead_code)]
+    pub fn couches(&self) -> Option<Couches<'_>> {
+        if !self.en_couches {
+            return None;
+        }
+        Some(Couches {
+            cellules: &self.cellules,
+            cellules_zones: &self.cellules_zones,
+            interieur: self.interieur.place.map(|p| (&self.interieur.art[..], p)),
+            cour: self.paysage.place.map(|p| (self.paysage.art(), p)),
+            dessus: &self.dessus,
+        })
     }
 
     /// L'image de la dernière composition, dans `pixels` (`w` × `h`) : les cellules, l'intérieur et la cour agrandis au
@@ -597,6 +663,8 @@ impl crate::scene::Scene for SceneForge {
                 let mut cible = cellules::Cible { pixels: &mut self.cellules, w, h };
                 cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch)
             };
+            self.cellules_zones = cellules_changees(&cells, if neuve { None } else { Some(&self.avant) }, cols, cw, ch);
+            self.dessus.clear();
             // ce que les sprites ont couvert à la dernière image redevient ce que disent les couches
             if let Some(z) = self.dessus_avant.take() {
                 zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
@@ -620,6 +688,9 @@ impl crate::scene::Scene for SceneForge {
             }
             let _c = chrono(7);
             self.aplatir(image.pixels, w, h);
+            if self.interieur.place.is_some() {
+                self.dessus.extend(self.interieur.details.iter().map(|&(i, _)| ((i % w) as i32, (i / w) as i32, (i % w) as i32 + 1, (i / w) as i32 + 1)));
+            }
         } else {
             let neuve = neuve || self.en_couches;
             self.cellules = Vec::new();
@@ -760,6 +831,7 @@ impl crate::scene::Scene for SceneForge {
             if couches {
                 // l'image se refait des couches à chaque fois : rien à repeindre dessous, seulement à effacer
                 self.dessus_avant = Some(self.dessus_avant.map_or((l, t, r, b), |z| (z.0.min(l), z.1.min(t), z.2.max(r), z.3.max(b))));
+                self.dessus.push((l, t, r, b));
                 continue;
             }
             // sous lui et sous la gerbe, les cellules ne sont plus ce que `cells` en dit : à
