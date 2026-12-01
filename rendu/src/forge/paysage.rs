@@ -150,7 +150,7 @@ pub struct Paysage {
     pub derriere_sales: Vec<(i32, i32, i32, i32)>,
     derriere_emprise: Option<(i32, i32, i32, i32)>,
     /// la cabine du téléphérique sur le calque des oiseaux : sa place et son enveloppe la dernière fois, et sa boîte
-    cabine_vue: Option<((i32, i32, bool), (i32, i32, i32, i32))>,
+    cabine_vue: Option<((i32, i32, i32), (i32, i32, i32, i32))>,
     /// pour le banc des shaders : les calques que le processeur aurait peints à leur place (ciel, cascades, roue)
     pub reference: bool,
     pub references: Vec<(&'static str, Vec<u32>)>,
@@ -2922,6 +2922,8 @@ fn bezier(p: &[(f32, f32); 3], s: f32) -> (f32, f32) {
 
 /// La cabine de laiton, suspendue par sa tige, ses deux vitres et sa porte ; l'enveloppe qu'elle descend.
 const CABINE: [&str; 7] = ["...k...", "...k...", "YYYYYYY", "yccbccy", "yccbccy", "ddddddd", ".d...d."];
+/// La ficelle de l'enveloppe.
+const FICELLE: u32 = 0x8a7a5e;
 const ENVELOPPE: [&str; 4] = ["lpppppl", "plppplp", "pplplpp", "ppplppp"];
 /// Le trajet en secondes : la descente vers l'avant-toit, l'attente qu'on prenne l'enveloppe, la remontée.
 const DESCENTE: f32 = 7.0;
@@ -2939,13 +2941,27 @@ fn trajet(e: Option<f32>) -> (f32, bool) {
     }
 }
 
-/// Peint la cabine où le trajet l'a menée ; rend sa place, si elle porte l'enveloppe, et sa boîte.
-fn cabine(t: &mut Toile, c: &Cadre, sky: &Ciel, w: &Monde) -> Option<((i32, i32, bool), (i32, i32, i32, i32))> {
+/// Peint la cabine où le trajet l'a menée ; rend sa place et ce qui pend dessous (rien, ou l'enveloppe et son
+/// balancement), et sa boîte.
+fn cabine(t: &mut Toile, c: &Cadre, sky: &Ciel, w: &Monde) -> Option<((i32, i32, i32), (i32, i32, i32, i32))> {
     let p = telepherique(c)?;
-    let (s, enveloppe) = trajet(w.cable.map(|a| a as f32 * super::TIC));
-    let (x, y) = bezier(&p, s);
-    let (x, y) = (x.round() as i32 - 3, y.round() as i32);
+    let e = w.cable.map(|a| a as f32 * super::TIC);
+    let (s, enveloppe) = trajet(e);
+    let (fx, fy) = bezier(&p, s);
+    let (cx, cy) = (fx.round() as i32, fy.round() as i32);
     let lit = |k: u32| sky.lit(hex(k), 0.0);
+    // le chariot sur le câble (relecture du designer, 21 h 40) : 3 × 2 d'acier sombre, ses deux galets clairs, penché
+    // comme le câble ; la cabine reste droite sous lui, pendue à sa tige
+    let pente = {
+        let (a, b) = (bezier(&p, (s - 0.02).max(0.0)), bezier(&p, (s + 0.02).min(1.0)));
+        if b.0 > a.0 { (b.1 - a.1) / (b.0 - a.0) } else { 0.0 }
+    };
+    for i in -1..=1 {
+        let dy = (pente * i as f32).round() as i32;
+        t.poser(cx + i, cy - 1 + dy, if i == 0 { lit(0x3a3f46) } else { lit(0x8a929c) }, 1.0);
+        t.poser(cx + i, cy + dy, lit(0x3a3f46), 1.0);
+    }
+    let (x, y) = (cx - 3, cy + 1);
     // les vitres s'allument le soir et la nuit, comme les fenêtres du château
     let vitre = if sky.nuit || sky.soir { hex(0xffd468) } else { lit(0x8fe9ff) };
     lettres(t, x, y, &CABINE, false, &|l| match l {
@@ -2957,14 +2973,24 @@ fn cabine(t: &mut Toile, c: &Cadre, sky: &Ciel, w: &Monde) -> Option<((i32, i32,
         b'c' => Some(vitre),
         _ => None,
     });
+    // l'enveloppe pend à sa ficelle sous le plancher ; elle part en retard d'un pixel au départ et file d'un pixel à
+    // l'arrêt, une fois chacun
+    let balance = match e {
+        Some(e) if (0.1..0.5).contains(&e) => 1,
+        Some(e) if (DESCENTE..DESCENTE + 0.4).contains(&e) => -1,
+        _ => 0,
+    };
     if enveloppe {
-        lettres(t, x, y + 8, &ENVELOPPE, false, &|l| match l {
+        t.poser(cx, y + 7, lit(FICELLE), 1.0);
+        t.poser(cx + balance, y + 8, lit(FICELLE), 1.0);
+        lettres(t, x + balance, y + 9, &ENVELOPPE, false, &|l| match l {
             b'p' => Some(lit(0xf3efe6)),
-            b'l' => Some(lit(0x8a7a5e)),
+            b'l' => Some(lit(FICELLE)),
             _ => None,
         });
     }
-    Some(((x, y, enveloppe), (x, y, x + 7, y + 12)))
+    let pend = if enveloppe { balance } else { -2 };
+    Some(((cx, cy, pend), (x - 2, cy - 3, x + 9, y + 13)))
 }
 
 /// La place du rat rod (ENRICHIR_20261201.md, 9 ; planche_enrichir.html, `voiture`) : garé à droite du bonhomme de
@@ -3078,18 +3104,22 @@ fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Mo
             }
         }
     };
-    // la flaque des phares, la nuit, sur la neige devant lui
+    // la flaque des phares, la nuit, sur la neige devant la roue avant (relecture du designer, 21 h 55) : une ellipse
+    // aplatie de 16 × 4, jaune chaud à 35 % au centre, qui s'efface vers les bords ; sans paliers, qui la rendaient
+    // en pavé gris
     if nuit {
-        let (cx, cy) = ((bx + 43) as f32, sol as f32);
-        for y in -3..5 {
-            for x in 0..26 {
-                let (dx, dy) = (x as f32 / 22.0, y as f32 / 4.0);
+        paliers(0);
+        let (cx, cy) = ((bx + 49) as f32, sol as f32 + 0.5);
+        for y in -3..=3 {
+            for x in -9..=9 {
+                let (dx, dy) = (x as f32 / 8.5, y as f32 / 2.3);
                 let f = 1.0 - dx * dx - dy * dy;
                 if f > 0.0 {
-                    t.poser((cx + x as f32) as i32, (cy + y as f32) as i32, phare, 0.38 * f);
+                    t.poser((cx + x as f32) as i32, (cy + y as f32) as i32, hex(0xf2d27a), 0.35 * f * f.sqrt());
                 }
             }
         }
+        paliers(PALIERS);
     }
     // l'ombre sous lui
     for x in 1..45 {

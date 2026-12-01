@@ -1588,18 +1588,36 @@ fn peindre_machine_vapeur(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
             let vie = age / periode as f32;
             let yy = haut - 9 - (age * 0.5) as i32;
             let xx = px - (vie * 6.0 + (age * 0.25 + k as f32 * 2.0).sin() * 1.3).round() as i32;
-            let r = 1.2 + vie * 2.4;
-            let ri = r.ceil() as i32;
-            for dy in -ri..=ri {
-                for dx in -ri..=ri {
-                    let q = ((dx * dx + dy * dy) as f32).sqrt() / r;
-                    if q > 1.0 || (vie > 0.7 && hash_f(k * 977 + dx as i64 * 31 + dy as i64 * 7 + tick / 3) < (vie - 0.7) * 3.0) {
-                        continue;
-                    }
-                    let col = melange(rgb(0xfafcff), rgb(0x9aa0b0), vie * 0.8 + q * 0.25 + if dy > 0 { 0.12 } else { 0.0 });
-                    c.poser(xx + dx, yy + dy, col, Mode::Sol);
-                }
+            // translucides comme la soupape (relecture du designer, 22 h 05 : les deux vapeurs doivent se ressembler)
+            let r = 1.4 + vie * 2.6;
+            let a = 0.45 * (vie / 0.12).min(1.0) * (1.0 - vie).powf(1.5);
+            nappe_vapeur(c, xx as f32 + 0.5, yy as f32 + 0.5, r, a, 0.12, false);
+        }
+    }
+}
+
+/// Une nappe de vapeur au pixel (ENRICHIR_20261201.md, 10) : un disque de rayon `r` dont chaque pixel se mêle à ce qui
+/// est peint dessous, à `a` au centre et en courbe douce jusqu'à rien au bord (mesuré au rayon, pas en carré) ; blanche,
+/// teintée d'`orange` côté foyer (à gauche) ; `lueur` : elle brille d'elle-même.
+fn nappe_vapeur(c: &mut Canevas, cx: f32, cy: f32, r: f32, a: f32, orange: f32, lueur: bool) {
+    if a <= 0.0 || r <= 0.0 {
+        return;
+    }
+    let ri = r.ceil() as i32 + 1;
+    let (x0, y0) = (cx.floor() as i32, cy.floor() as i32);
+    for dy in -ri..=ri {
+        for dx in -ri..=ri {
+            let (x, y) = (x0 + dx, y0 + dy);
+            let (fx, fy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let q2 = (fx * fx + fy * fy) / (r * r);
+            if q2 >= 1.0 || x < 0 || y < 0 || x >= c.aw || y >= c.ah {
+                continue;
             }
+            let k = (1.0 - q2) * (1.0 - q2);
+            let col = melange([244, 246, 250], [226, 112, 58], orange * (-fx / r * 2.0).clamp(0.0, 1.0));
+            let i = (y * c.aw + x) as usize;
+            let m = c.buf[i];
+            c.buf[i] = Mat { rgb: melange(m.rgb, col, a * k), mode: if lueur || m.mode == Mode::Lueur { Mode::Lueur } else { Mode::Sol } };
         }
     }
 }
@@ -1637,52 +1655,35 @@ fn peindre_soupape(c: &mut Canevas, e: f32) {
             }
         }
     }
-    // une nappe : chaque pixel du disque se mêle à ce qui est dessous, de moins en moins vers le bord
-    let mut nappe = |cx: f32, cy: f32, r: f32, a: f32, lueur: bool| {
-        let ri = r.ceil() as i32 + 1;
-        for dy in -ri..=ri {
-            for dx in -ri..=ri {
-                let (fx, fy) = (dx as f32 + 0.5 - (cx - cx.floor()), dy as f32 + 0.5 - (cy - cy.floor()));
-                let q = (fx * fx + fy * fy).sqrt() / r;
-                if q >= 1.0 {
-                    continue;
-                }
-                let (x, y) = (cx.floor() as i32 + dx, cy.floor() as i32 + dy);
-                if x < 0 || y < 0 || x >= c.aw || y >= c.ah {
-                    continue;
-                }
-                // blanche, teintée d'orange côté foyer (à gauche, vers le feu)
-                let orange = (-fx / r).clamp(0.0, 1.0) * 0.45;
-                let col = melange([244, 246, 250], [255, 176, 112], orange);
-                let k = (y * c.aw + x) as usize;
-                let m = c.buf[k];
-                c.buf[k] = Mat { rgb: melange(m.rgb, col, a * (1.0 - q).powf(1.3)), mode: if lueur || m.mode == Mode::Lueur { Mode::Lueur } else { Mode::Sol } };
-            }
-        }
-    };
     // le jet : un trait blanc qui jaillit droit du sifflet, bref, qui brille de lui-même
     if e < 0.4 {
         let long = (e / 0.12).min(1.0) * 12.0;
         let a = if e < 0.25 { 0.95 } else { 0.95 * (0.4 - e) / 0.15 };
         for i in 0..long as i32 {
-            nappe(sx, sy - i as f32, 1.1 - i as f32 * 0.03, a * (1.0 - i as f32 / 14.0), true);
+            nappe_vapeur(c, sx, sy - i as f32, 1.1 - i as f32 * 0.03, a * (1.0 - i as f32 / 14.0), 0.0, true);
         }
     }
-    // les volutes : nées l'une après l'autre au début, elles montent en ralentissant, tournent, s'élargissent
+    // les volutes (relecture du designer, 22 h 05) : sept nappes séparées, nées l'une après l'autre, chacune décalée
+    // d'un côté puis de l'autre en montant (± 3 px), qui ne se rejoignent qu'en s'effaçant ; l'opacité décroît dès
+    // 0,8 s en courbe douce (un quart à 2,4 s) ; les deux plus basses, côté foyer, à 30 % d'orange
     for k in 0..7 {
         let age = e - 0.05 - k as f32 * 0.13;
         let vie = VIE - 0.05 - k as f32 * 0.13;
         if age <= 0.0 || age >= vie {
             continue;
         }
-        let t = age / vie;
-        let a = 0.42 * if t < 0.12 { t / 0.12 } else { 1.0 - (t - 0.12) / 0.88 };
+        let entree = (age / 0.15).min(1.0);
+        let decroit = if age < 0.8 { 1.0 } else { (-(age - 0.8) / 0.95).exp() };
+        let sortie = ((vie - age) / 0.4).min(1.0);
+        let a = 0.44 * entree * decroit * sortie;
         let d = 1.0 - (-1.1 * age).exp();
-        let ph = k as f32 * 1.7;
-        let tourne = (ph + age * 1.8).sin() * (1.5 + 2.5 * t);
-        let cx = sx + tourne - 3.0 * d + (k as f32 - 3.0) * 0.6 * d;
-        let cy = sy - 1.0 - 16.0 * d - k as f32 * 0.8 * d;
-        nappe(cx, cy, 1.4 + 3.4 * age, a, false);
+        let cote = if k % 2 == 0 { -1.0 } else { 1.0 };
+        let tourne = (k as f32 * 1.7 + age * 1.8).sin() * 0.8;
+        // elles dérivent vers le foyer : à droite, la toile de l'atelier finit et les couperait net
+        let cx = sx + cote * 3.5 * (0.3 + 0.7 * d) + tourne - 6.5 * d;
+        let cy = sy - 1.0 - (14.0 + k as f32 * 2.6) * d;
+        let orange = if k >= 5 { 0.3 } else { 0.12 };
+        nappe_vapeur(c, cx, cy, 1.0 + 1.75 * age, a, orange, false);
     }
 }
 
