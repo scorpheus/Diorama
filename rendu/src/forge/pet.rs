@@ -226,57 +226,147 @@ impl Cases {
     }
 }
 
-/// Les cases, à la hauteur de cellule `ch`, à la cape `cape` (sa lettre claire, 'O' : la verte
-/// du pet), avec l'accessoire `acc` : faites une fois pour toutes les bandes de cette taille et
-/// de cette tenue, la planche décodée seulement le temps de les faire.
-pub fn cases(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Arc<Cases>> {
-    static FAITES: OnceLock<Mutex<HashMap<(u8, u32, u8, u8), Arc<Cases>>>> = OnceLock::new();
-    // Galadriel n'a ni cape de session ni accessoire : une seule tenue
+/// Une tenue : le personnage, la hauteur de cellule, la cape, l'accessoire.
+type Tenue = (u8, u32, u8, u8);
+
+/// Les tenues faites, une fois pour toutes les bandes de cette taille et de cette tenue.
+fn faites() -> &'static Mutex<HashMap<Tenue, Arc<Cases>>> {
+    static FAITES: OnceLock<Mutex<HashMap<Tenue, Arc<Cases>>>> = OnceLock::new();
+    FAITES.get_or_init(Default::default)
+}
+
+/// Les tenues qu'un fil est en train de faire (`cases_sans_attendre`).
+fn en_cours() -> &'static Mutex<std::collections::HashSet<Tenue>> {
+    static EN_COURS: OnceLock<Mutex<std::collections::HashSet<Tenue>>> = OnceLock::new();
+    EN_COURS.get_or_init(Default::default)
+}
+
+/// Les tenues se font hors du fil qui peint (`sans_attendre(true)`, que l'appli pose au démarrage) : une tenue neuve
+/// coûtait ~0,4 s, sur le fil des fenêtres de Völund, à chaque session qui ouvrait sa bande (Völund, 01-12). Éteint
+/// (les essais, les bancs, les planches), la première peinture l'attend, comme avant : les empreintes restent sûres.
+static SANS_ATTENDRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Voir `SANS_ATTENDRE` ; l'appli Völund l'allume, le rendu de Diorama n'en a pas besoin.
+#[allow(dead_code)]
+pub fn sans_attendre(oui: bool) {
+    SANS_ATTENDRE.store(oui, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Galadriel n'a ni cape de session ni accessoire : une seule tenue.
+fn tenue(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> (Tenue, u8, Accessoire) {
     let (cape, acc) = if perso == Perso::Galadriel { (b'O', Accessoire::Aucun) } else { (cape, acc) };
-    let cle = (perso as u8, ch, cape, acc as u8);
-    let mut faites = FAITES.get_or_init(Default::default).lock().ok()?;
-    if let Some(c) = faites.get(&cle) {
+    ((perso as u8, ch, cape, acc as u8), cape, acc)
+}
+
+/// Les cases, à la hauteur de cellule `ch`, à la cape `cape` (sa lettre claire, 'O' : la verte du pet), avec
+/// l'accessoire `acc` : faites une fois pour toutes les bandes de cette taille et de cette tenue, la planche décodée
+/// seulement le temps de les faire. La première fois, on attend qu'elles soient faites.
+pub fn cases(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Arc<Cases>> {
+    let (cle, cape, acc) = tenue(perso, ch, cape, acc);
+    if let Some(c) = faites().lock().ok()?.get(&cle) {
         return Some(c.clone());
     }
+    let c = Arc::new(faire(perso, ch, cape, acc)?);
+    Some(faites().lock().ok()?.entry(cle).or_insert(c).clone())
+}
+
+/// Les cases si elles sont faites ; sinon, avec `sans_attendre(true)`, un fil les fait et l'on rend `None` d'ici là (la
+/// bande se peint sans le personnage le temps de quelques images) ; sinon comme `cases`.
+pub fn cases_sans_attendre(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Arc<Cases>> {
+    if !SANS_ATTENDRE.load(std::sync::atomic::Ordering::Relaxed) {
+        return cases(perso, ch, cape, acc);
+    }
+    let (cle, cape, acc) = tenue(perso, ch, cape, acc);
+    if let Some(c) = faites().lock().ok()?.get(&cle) {
+        return Some(c.clone());
+    }
+    // une seule fois par tenue ; une planche qui ne se décode pas reste en cours, jamais retentée à chaque image
+    if en_cours().lock().ok()?.insert(cle) {
+        let lance = std::thread::Builder::new().name("forge : cases".into()).spawn(move || {
+            if let Some(c) = faire(perso, ch, cape, acc) {
+                if let Ok(mut f) = faites().lock() {
+                    f.insert(cle, Arc::new(c));
+                }
+                if let Ok(mut e) = en_cours().lock() {
+                    e.remove(&cle);
+                }
+            }
+        });
+        if lance.is_err() {
+            if let Ok(mut e) = en_cours().lock() {
+                e.remove(&cle);
+            }
+            return cases(perso, ch, cape, acc);
+        }
+    }
+    None
+}
+
+/// `f` sur chaque élément, réparti entre les cœurs, dans l'ordre des éléments.
+fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let n = elements.len();
+    let fils = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(n.max(1));
+    if fils <= 1 {
+        return elements.into_iter().map(f).collect();
+    }
+    let par = n.div_ceil(fils);
+    let mut paquets: Vec<Vec<T>> = Vec::new();
+    let mut it = elements.into_iter().peekable();
+    while it.peek().is_some() {
+        paquets.push(it.by_ref().take(par).collect());
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let fils: Vec<_> = paquets.into_iter().map(|p| s.spawn(move || p.into_iter().map(f).collect::<Vec<R>>())).collect();
+        fils.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
+}
+
+/// Fait les cases d'une tenue (Völund, 01-12 : ~0,4 s d'un seul fil), au pixel près comme avant : les planches se
+/// décodent et se réparent chacune sur son fil, la cape se teint par tranches, et les cases (chacune ne lit que son
+/// rectangle) se découpent sur tous les cœurs.
+fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
     let echelle = HAUTEUR * ch as f32 / 2.0 / HAUTEUR_CASE;
-    if perso == Perso::Galadriel {
+    let (planches, ou): (Vec<(usize, Vec<[f32; 4]>)>, Vec<(Rangee, usize, usize, usize)>) = if perso == Perso::Galadriel {
         let (w, mut rgba) = decoder(GALADRIEL)?;
         reparer(w, &mut rgba, Fond::Vert);
-        let mut toutes = HashMap::new();
-        for rangee in RANGEES {
-            let Some((_, r, n)) = rangee.ou_chez(perso) else { continue };
-            for i in 0..n.min(COLONNES) {
-                toutes.insert((rangee, i), case(&rgba, w, i * CASE.0, r * CASE.1, echelle, perso));
+        let ou = RANGEES.iter().filter_map(|&rangee| rangee.ou_chez(perso).map(|(_, r, n)| (rangee, r, n))).flat_map(|(rangee, r, n)| (0..n.min(COLONNES)).map(move |i| (rangee, 0, r, i))).collect();
+        (vec![(w, rgba)], ou)
+    } else {
+        // les deux planches et le calque de l'accessoire, chacun sur son fil
+        let calque = CALQUES.iter().find(|(a, _)| *a == acc).map(|(_, c)| *c);
+        let mut travaux: Vec<(&[u8], bool)> = PLANCHES.iter().map(|p| (*p, true)).collect();
+        travaux.extend(calque.map(|c| (c, false)));
+        let mut faits = sur_les_coeurs(travaux, |(octets, planche)| {
+            let mut d = decoder(octets)?;
+            if planche {
+                reparer(d.0, &mut d.1, Fond::Magenta);
             }
-        }
-        let c = Arc::new(Cases(toutes));
-        faites.insert(cle, c.clone());
-        return Some(c);
-    }
-    let mut planches = PLANCHES.iter().map(|p| decoder(p)).collect::<Option<Vec<_>>>()?;
-    for (w, rgba) in &mut planches {
-        reparer(*w, rgba, Fond::Magenta);
-    }
-    // l'accessoire avant la cape : le bandeau, de son vert, en prend la teinte
-    if let Some((_, calque)) = CALQUES.iter().find(|(a, _)| *a == acc) {
-        if let Some(calque) = decoder(calque) {
+            Some(d)
+        });
+        // un calque qui ne se décode pas : pas d'accessoire, comme avant
+        let calque = if calque.is_some() { faits.pop().flatten() } else { None };
+        let mut planches = faits.into_iter().collect::<Option<Vec<_>>>()?;
+        // l'accessoire avant la cape : le bandeau, de son vert, en prend la teinte
+        if let Some(calque) = calque {
             habiller(&mut planches, &calque);
         }
-    }
-    for (_, rgba) in &mut planches {
-        teindre(rgba, cape);
-    }
-    let mut toutes = HashMap::new();
-    for rangee in RANGEES {
-        let (p, r, n) = rangee.ou();
-        let (w, rgba) = &planches[p];
-        for i in 0..n.min(COLONNES) {
-            toutes.insert((rangee, i), case(rgba, *w, i * CASE.0, r * CASE.1, echelle, perso));
+        for (_, rgba) in &mut planches {
+            let tranche = rgba.len().div_ceil(16).max(1);
+            sur_les_coeurs(rgba.chunks_mut(tranche).collect(), |t| teindre(t, cape));
         }
-    }
-    let c = Arc::new(Cases(toutes));
-    faites.insert(cle, c.clone());
-    Some(c)
+        let ou = RANGEES.iter().flat_map(|&rangee| {
+            let (p, r, n) = rangee.ou();
+            (0..n.min(COLONNES)).map(move |i| (rangee, p, r, i))
+        }).collect();
+        (planches, ou)
+    };
+    let planches = &planches;
+    let toutes = sur_les_coeurs(ou, |(rangee, p, r, i)| {
+        let (w, rgba) = &planches[p];
+        ((rangee, i), case(rgba, *w, i * CASE.0, r * CASE.1, echelle, perso))
+    });
+    Some(Cases(toutes.into_iter().collect()))
 }
 
 /// Le calque d'un accessoire posé sur les planches, par-dessus (en prémultiplié) ; un calque
@@ -427,107 +517,122 @@ fn reparer(w: usize, rgba: &mut [[f32; 4]], fond: Fond) {
             ((0..w as i32).contains(&nx) && (0..h as i32).contains(&ny)).then(|| ny as usize * w + nx as usize)
         })
     };
-    for p in rgba.iter_mut() {
-        match fond {
-            Fond::Magenta => {
-                let m = p[0].min(p[2]) - p[1];
-                if m > 0.0 {
-                    p[0] -= m;
-                    p[2] -= m;
+    // chaque passe lit la planche entière, sur tous les cœurs, puis écrit ce qu'elle a retenu, dans l'ordre (Völund,
+    // 01-12 : ~0,1 s par planche d'un seul fil) ; au pixel près comme avant
+    let tranche = rgba.len().div_ceil(16).max(4096);
+    std::thread::scope(|s| {
+        for t in rgba.chunks_mut(tranche) {
+            s.spawn(move || {
+                for p in t {
+                    match fond {
+                        Fond::Magenta => {
+                            let m = p[0].min(p[2]) - p[1];
+                            if m > 0.0 {
+                                p[0] -= m;
+                                p[2] -= m;
+                            }
+                        }
+                        Fond::Vert => {
+                            let m = p[1] - p[0].max(p[2]);
+                            if m > 0.0 {
+                                p[1] -= m;
+                            }
+                        }
+                    }
+                    // plein ou vide
+                    if p[3] < 128.0 {
+                        *p = [0.0; 4];
+                    } else {
+                        let k = 255.0 / p[3];
+                        *p = [p[0] * k, p[1] * k, p[2] * k, 255.0];
+                    }
                 }
-            }
-            Fond::Vert => {
-                let m = p[1] - p[0].max(p[2]);
-                if m > 0.0 {
-                    p[1] -= m;
-                }
-            }
+            });
         }
-        // plein ou vide
-        if p[3] < 128.0 {
-            *p = [0.0; 4];
-        } else {
-            let k = 255.0 / p[3];
-            *p = [p[0] * k, p[1] * k, p[2] * k, 255.0];
-        }
-    }
+    });
+    let n = rgba.len();
     let lum = |p: &[f32; 4]| (p[0] + p[1] + p[2]) / 3.0;
     // les points perdus : un pixel plein qui n'a qu'un voisin plein au plus
     for _ in 0..2 {
-        let seuls: Vec<usize> = (0..rgba.len()).filter(|&i| !vide(&rgba[i]) && huit(i).filter(|&v| !vide(&rgba[v])).count() < 2).collect();
+        let l: &[[f32; 4]] = rgba;
+        let seuls = retenus(n, |i| (!vide(&l[i]) && huit(i).filter(|&v| !vide(&l[v])).count() < 2).then_some(i));
         for i in seuls {
             rgba[i] = [0.0; 4];
         }
     }
     // les piqûres du bord : un vide pris sur trois côtés au moins, comblé de ses voisins
     for _ in 0..2 {
-        let comble: Vec<(usize, [f32; 4])> = (0..rgba.len())
-            .filter(|&i| vide(&rgba[i]))
-            .filter_map(|i| {
-                let pleins: Vec<usize> = voisins(i).filter(|&v| !vide(&rgba[v])).collect();
-                (pleins.len() >= 3).then(|| (i, moyenne(rgba, &pleins)))
-            })
-            .collect();
+        let l: &[[f32; 4]] = rgba;
+        let comble = retenus(n, |i| {
+            if !vide(&l[i]) {
+                return None;
+            }
+            let pleins: Vec<usize> = voisins(i).filter(|&v| !vide(&l[v])).collect();
+            (pleins.len() >= 3).then(|| (i, moyenne(l, &pleins)))
+        });
         for (i, p) in comble {
             rgba[i] = p;
         }
     }
     // les éclats sombres restés sur un bord clair : la couleur des voisins clairs
     let bord = |rgba: &[[f32; 4]], i: usize| !vide(&rgba[i]) && voisins(i).any(|v| vide(&rgba[v]));
-    let eclats: Vec<(usize, [f32; 4])> = (0..rgba.len())
-        .filter(|&i| bord(rgba, i) && lum(&rgba[i]) < 70.0)
-        .filter_map(|i| {
-            let pleins: Vec<usize> = huit(i).filter(|&v| !vide(&rgba[v])).collect();
-            let clairs: Vec<usize> = pleins.iter().copied().filter(|&v| lum(&rgba[v]) >= 70.0).collect();
-            (!pleins.is_empty() && lum(&moyenne(rgba, &pleins)) > 150.0 && !clairs.is_empty()).then(|| (i, moyenne(rgba, &clairs)))
-        })
-        .collect();
+    let l: &[[f32; 4]] = rgba;
+    let eclats = retenus(n, |i| {
+        if !(bord(l, i) && lum(&l[i]) < 70.0) {
+            return None;
+        }
+        let pleins: Vec<usize> = huit(i).filter(|&v| !vide(&l[v])).collect();
+        let clairs: Vec<usize> = pleins.iter().copied().filter(|&v| lum(&l[v]) >= 70.0).collect();
+        (!pleins.is_empty() && lum(&moyenne(l, &pleins)) > 150.0 && !clairs.is_empty()).then(|| (i, moyenne(l, &clairs)))
+    });
     for (i, p) in eclats {
         rgba[i] = p;
     }
     // le contour : autour d'un bord clair, un trait sombre de sa teinte
-    let traits: Vec<(usize, [f32; 4])> = (0..rgba.len())
-        .filter(|&i| vide(&rgba[i]))
-        .filter_map(|i| {
-            let clairs: Vec<usize> = voisins(i).filter(|&v| bord(rgba, v) && lum(&rgba[v]) > 110.0).collect();
-            (!clairs.is_empty()).then(|| {
-                let m = moyenne(rgba, &clairs);
-                (i, [m[0] * 0.28 + 14.0 * 0.72, m[1] * 0.28 + 14.0 * 0.72, m[2] * 0.28 + 30.0 * 0.72, 255.0])
-            })
+    let l: &[[f32; 4]] = rgba;
+    let traits = retenus(n, |i| {
+        if !vide(&l[i]) {
+            return None;
+        }
+        let clairs: Vec<usize> = voisins(i).filter(|&v| bord(l, v) && lum(&l[v]) > 110.0).collect();
+        (!clairs.is_empty()).then(|| {
+            let m = moyenne(l, &clairs);
+            (i, [m[0] * 0.28 + 14.0 * 0.72, m[1] * 0.28 + 14.0 * 0.72, m[2] * 0.28 + 30.0 * 0.72, 255.0])
         })
-        .collect();
+    });
     for (i, p) in traits {
         rgba[i] = p;
     }
     // le fond du dehors : le vide qui touche le bord de la planche
-    let mut dehors = vec![false; rgba.len()];
-    let mut pile: Vec<usize> = (0..rgba.len()).filter(|&i| (i % w == 0 || i % w == w - 1 || i < w || i >= w * (h - 1)) && vide(&rgba[i])).collect();
+    let mut dehors = vec![false; n];
+    let l: &[[f32; 4]] = rgba;
+    let mut pile: Vec<usize> = retenus(n, |i| ((i % w == 0 || i % w == w - 1 || i < w || i >= w * (h - 1)) && vide(&l[i])).then_some(i));
     pile.iter().for_each(|&i| dehors[i] = true);
     while let Some(i) = pile.pop() {
-        for n in voisins(i) {
-            if !dehors[n] && vide(&rgba[n]) {
-                dehors[n] = true;
-                pile.push(n);
+        for v in voisins(i) {
+            if !dehors[v] && vide(&rgba[v]) {
+                dehors[v] = true;
+                pile.push(v);
             }
         }
     }
-    let mut trous: Vec<usize> = (0..rgba.len()).filter(|&i| !dehors[i] && vide(&rgba[i])).collect();
+    let l: &[[f32; 4]] = rgba;
+    let mut trous: Vec<usize> = retenus(n, |i| (!dehors[i] && vide(&l[i])).then_some(i));
     let mut plein: Vec<bool> = rgba.iter().map(|p| !vide(p)).collect();
     while !trous.is_empty() {
-        let mut faits = Vec::new();
-        for &i in &trous {
+        let (l, pl, tr): (&[[f32; 4]], &[bool], &[usize]) = (rgba, &plein, &trous);
+        let faits = retenus(tr.len(), |k| {
+            let i = tr[k];
             let (mut somme, mut n) = ([0.0f32; 3], 0.0);
-            for v in voisins(i).filter(|&v| plein[v]) {
-                let p = rgba[v];
+            for v in voisins(i).filter(|&v| pl[v]) {
+                let p = l[v];
                 for c in 0..3 {
                     somme[c] += p[c] / p[3] * 255.0;
                 }
                 n += 1.0;
             }
-            if n > 0.0 {
-                faits.push((i, [somme[0] / n, somme[1] / n, somme[2] / n, 255.0]));
-            }
-        }
+            (n > 0.0).then(|| (i, [somme[0] / n, somme[1] / n, somme[2] / n, 255.0]))
+        });
         if faits.is_empty() {
             break;
         }
@@ -537,6 +642,21 @@ fn reparer(w: usize, rgba: &mut [[f32; 4]], fond: Fond) {
         }
         trous.retain(|&i| !plein[i]);
     }
+}
+
+/// Les `i` de `0..n` que `f` retient, avec ce qu'elle en rend, dans l'ordre de `i` : calculés sur tous les cœurs, par
+/// tranches contiguës recollées dans l'ordre.
+fn retenus<R: Send>(n: usize, f: impl Fn(usize) -> Option<R> + Sync) -> Vec<R> {
+    let fils = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16);
+    if fils <= 1 || n < 32_768 {
+        return (0..n).filter_map(f).collect();
+    }
+    let par = n.div_ceil(fils);
+    let f = &f;
+    std::thread::scope(|s| {
+        let fils: Vec<_> = (0..fils).map(|k| s.spawn(move || (k * par..((k + 1) * par).min(n)).filter_map(f).collect::<Vec<R>>())).collect();
+        fils.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    })
 }
 
 /// Lanczos à deux lobes : net sans trop d'auréole sur les contours d'un pixel art.
@@ -673,7 +793,7 @@ pub struct Acteur {
 /// Peint `a` dans `pixels` (0xAARRGGBB prémultiplié, `w` × `h`) ; `x0` : la première colonne
 /// de forge montrée ; (cw, ch) : la cellule. Rend le rectangle peint.
 pub fn peindre(a: &Acteur, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
-    let cases = cases(a.perso, ch as u32, a.cape, a.accessoire)?;
+    let cases = cases_sans_attendre(a.perso, ch as u32, a.cape, a.accessoire)?;
     let c = cases.case(a.rangee, a.image)?;
     if c.w == 0 {
         return None;
@@ -752,6 +872,38 @@ mod tests {
                 assert!(c.case(r, i).is_some_and(|k| k.w > 0), "{r:?} {i}");
             }
         }
+    }
+
+    /// Ce que coûtent les cases d'une tenue, étape par étape, et leur empreinte au pixel près (Völund, 01-12 : la
+    /// première bande d'un processus figeait l'appli ~0,5 s, faite sur le fil des fenêtres).
+    /// `cargo test --release banc_cases -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn banc_cases() {
+        let t = std::time::Instant::now();
+        let mut planches = PLANCHES.iter().map(|p| decoder(p)).collect::<Option<Vec<_>>>().unwrap();
+        let decode = t.elapsed();
+        let t = std::time::Instant::now();
+        for (w, rgba) in &mut planches {
+            reparer(*w, rgba, Fond::Magenta);
+        }
+        let repare = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for (n, (perso, cape, acc)) in [(Perso::Scorpheus, b'O', Accessoire::Aucun), (Perso::Scorpheus, b'v', Accessoire::Lunettes), (Perso::Galadriel, b'O', Accessoire::Aucun)].into_iter().enumerate() {
+            let d = std::time::Instant::now();
+            let c = cases(perso, 26, cape, acc).unwrap();
+            let mut cles: Vec<_> = c.0.keys().copied().collect();
+            cles.sort_by_key(|&(r, i)| (r as usize, i));
+            for k in cles {
+                let k = &c.0[&k];
+                for v in [k.dx as u64, k.dy as u64, k.w as u64, k.h as u64].into_iter().chain(k.px.iter().map(|&p| p as u64)) {
+                    h = (h ^ v).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            println!("cases {n} ({perso:?}) : {:.1} ms", d.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("décoder {:.1} ms, réparer {:.1} ms, trois tenues {:.1} ms, empreinte {h:016x}", decode.as_secs_f64() * 1000.0, repare.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Le fond magenta ne se voit plus : ni trou au-dedans du personnage, ni liseré rose autour.

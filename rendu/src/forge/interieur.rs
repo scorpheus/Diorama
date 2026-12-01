@@ -2230,7 +2230,7 @@ pub fn peindre_chapeau_acteur(
     if a.perso != Perso::Scorpheus || cw <= 0 || ch <= 0 {
         return None;
     }
-    let cases = pet::cases(a.perso, ch as u32, a.cape, a.accessoire)?;
+    let cases = pet::cases_sans_attendre(a.perso, ch as u32, a.cape, a.accessoire)?;
     let case = cases.case(a.rangee, a.image)?;
     if case.w == 0 || case.h == 0 {
         return None;

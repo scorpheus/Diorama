@@ -321,17 +321,36 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
         .collect();
     // le soleil d'un côté ou de l'autre ; à midi, un côté reste un peu plus clair que l'autre
     let (sens, force) = (if dir >= 0.0 { 1.0 } else { -1.0 }, 0.45 + 0.55 * dir.abs());
-    let peindre_chaines = |px: &mut [u32], voile: &mut [u8], indices: &[usize]| {
-        for x in 0..wd {
-            let u = u_de(x);
-            for y in 0..hd {
-                let v = (y as f32 + 0.5) / c.demi;
-                if v >= SOL {
-                    break;
-                }
-                let i = y * wd + x;
-                let mut col = unpack(px[i]);
-                let mut ciel = voile[i] as f32 / 255.0;
+    // Völund, 01-12 (Scorpheus : « on pousse à mort chaque optimisation ») : le fond se refait sur le fil des fenêtres à
+    // chaque changement de lumière, et ces chaînes en faisaient l'essentiel (chaque pixel essayait tous les sommets de
+    // sa chaîne, un bruit chacun, en lisant l'image en colonnes). Au pixel près : les rangées se partagent entre les
+    // cœurs, lues dans l'ordre de la mémoire ; un pixel n'essaie que les sommets dont le cône peut l'atteindre (|u − us|
+    // ≤ dv × 1,4 + 0,8, la plus grande dérive de l'arête) ; ce qui ne dépend que de la colonne se calcule une fois.
+    let y_sol = (0..hd).find(|&y| (y as f32 + 0.5) / c.demi >= SOL).unwrap_or(hd);
+    // par chaîne et par colonne : le bruit de la neige, et la pente lue sur la fenêtre large
+    let par_colonne: Vec<(Vec<f32>, Vec<f32>)> = (0..chaines.len())
+        .map(|n| {
+            let ch = &chaines[n];
+            let neige = (0..wd).map(|x| roule(u_de(x) * 1.3, 50 + n as i64) * 1.2).collect();
+            let pente = (0..wd)
+                .map(|x| {
+                    let xs = x.clamp(pas as usize, wd - 1 - pas as usize);
+                    (ch.lisses[xs + pas as usize] - ch.lisses[xs - pas as usize]) / (2.0 * pas as f32 / c.cw)
+                })
+                .collect();
+            (neige, pente)
+        })
+        .collect();
+    // le plus haut sommet de chaque chaîne : sous lui seulement un cône peut tenir un pixel
+    let plus_haut: Vec<f32> = sommets.iter().map(|s| s.iter().map(|&(_, ts)| ts).fold(f32::MAX, f32::min)).collect();
+    let peindre_rangees = |px: &mut [u32], voile: &mut [u8], y0: usize, indices: &[usize]| {
+        for (dy, (ligne, ligne_voile)) in px.chunks_exact_mut(wd).zip(voile.chunks_exact_mut(wd)).enumerate() {
+            let y = y0 + dy;
+            let v = (y as f32 + 0.5) / c.demi;
+            for x in 0..wd {
+                let u = u_de(x);
+                let mut col = unpack(ligne[x]);
+                let mut ciel = ligne_voile[x] as f32 / 255.0;
                 for &n in indices {
                     let ch = &chaines[n];
                     let r = ch.cretes[x];
@@ -342,15 +361,21 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
                     let d = (v - r).max(0.0);
                     // le sommet qui tient ce pixel : le plus proche de ceux dont le cône (une pente de 35°) le contient
                     let mut tenu: Option<(f32, f32, f32)> = None;
-                    for &(us, ts) in &sommets[n] {
-                        let dv = v - ts;
-                        if dv <= 0.0 {
-                            continue;
-                        }
-                        let serpente = roule(dv / 1.6 + us * 0.37, 70 + n as i64) * 0.8 * (dv * 0.35).min(1.0);
-                        let du = u - us - serpente;
-                        if du.abs() <= dv * 1.4 && tenu.is_none_or(|t| du.abs() < t.0.abs()) {
-                            tenu = Some((du, dv, du.abs() / (dv * 1.4)));
+                    let s = &sommets[n];
+                    if v > plus_haut[n] {
+                        // une marge d'un centième sur la portée : jamais un sommet écarté que l'ancien calcul gardait
+                        let portee = (v - plus_haut[n]) * 1.4 + 0.81;
+                        let debut = s.partition_point(|&(us, _)| us < u - portee);
+                        for &(us, ts) in s[debut..].iter().take_while(|&&(us, _)| us <= u + portee) {
+                            let dv = v - ts;
+                            if dv <= 0.0 || (u - us).abs() > dv * 1.4 + 0.81 {
+                                continue;
+                            }
+                            let serpente = roule(dv / 1.6 + us * 0.37, 70 + n as i64) * 0.8 * (dv * 0.35).min(1.0);
+                            let du = u - us - serpente;
+                            if du.abs() <= dv * 1.4 && tenu.is_none_or(|t| du.abs() < t.0.abs()) {
+                                tenu = Some((du, dv, du.abs() / (dv * 1.4)));
+                            }
                         }
                     }
                     let face = match tenu {
@@ -362,17 +387,13 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
                                 0.5 - 0.5 * force * (1.0 - ecart * 0.25)
                             }
                         }
-                        None => {
-                            let xs = x.clamp(pas as usize, wd - 1 - pas as usize);
-                            let pente = (ch.lisses[xs + pas as usize] - ch.lisses[xs - pas as usize]) / (2.0 * pas as f32 / c.cw);
-                            trame(smooth(-0.3, 0.3, pente * dir), 2.0, x, y)
-                        }
+                        None => trame(smooth(-0.3, 0.3, par_colonne[n].1[x] * dir), 2.0, x, y),
                     };
                     let mut roche = if face < 0.5 { mix(ch.roche[0], ch.roche[1], face * 2.0) } else { mix(ch.roche[1], ch.roche[2], face * 2.0 - 1.0) };
                     if ch.boisee && d > 2.0 {
                         roche = mix(roche, mix(hex(0x24402e), hex(0x335a3c), face), trame(smooth(2.0, 4.5, d), 3.0, x, y) * 0.85);
                     }
-                    let neige = if hiver { ch.neige + 2.6 + if n == 2 { 1.4 } else { 0.0 } } else { ch.neige } + roule(u * 1.3, 50 + n as i64) * 1.2 - 0.5 + (1.0 - face) * 0.6;
+                    let neige = if hiver { ch.neige + 2.6 + if n == 2 { 1.4 } else { 0.0 } } else { ch.neige } + par_colonne[n].0[x] - 0.5 + (1.0 - face) * 0.6;
                     let neige = neige + if n == 1 { (11.5 - r).max(0.0) * 0.5 } else { 0.0 };
                     // sous un sommet, la neige se mesure depuis lui : elle descend loin le long de l'arête, en coulées
                     // dans les couloirs, et se retire vers le bord des faces
@@ -392,10 +413,13 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
                     col = mix(col, sky.lit(roche, (ch.loin + brume).min(0.9)), cov);
                     ciel *= 1.0 - cov;
                 }
-                px[i] = pack(col);
-                voile[i] = (ciel * 255.0) as u8;
+                ligne[x] = pack(col);
+                ligne_voile[x] = (ciel * 255.0) as u8;
             }
         }
+    };
+    let peindre_chaines = |px: &mut [u32], voile: &mut [u8], indices: &[usize]| {
+        sur_les_coeurs(&mut px[..y_sol * wd], &mut voile[..y_sol * wd], wd, |px, voile, y0| peindre_rangees(px, voile, y0, indices));
     };
     for v in voile.iter_mut() {
         *v = 255;
@@ -412,10 +436,17 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
         }
         c
     };
+    // par bandes de rangées sur tous les cœurs, celles de la forêt seulement (Völund, 01-12 : ~10 ms d'un seul fil, la
+    // moitié du fond) ; au pixel près comme avant
+    let y_haut = ((16.0 * c.demi).floor() as usize).saturating_sub(1).min(hd);
+    let y_bas = ((SOL * c.demi).ceil() as usize + 1).clamp(y_haut, hd);
+    sur_les_coeurs(&mut px[y_haut * wd..y_bas * wd], &mut bois[y_haut * wd..y_bas * wd], wd, |px, bois, y0| {
+    let rangees = px.len() / wd;
     for x in 0..wd {
         let u = u_de(x);
         let masse = 25.4 + roule(u / 2.0, 60) * 0.6;
-        for y in 0..hd {
+        for yl in 0..rangees {
+            let y = y_haut + y0 + yl;
             let v = (y as f32 + 0.5) / c.demi;
             if v < 16.0 {
                 continue;
@@ -423,7 +454,7 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
             if v >= SOL {
                 break;
             }
-            let i = y * wd + x;
+            let i = yl * wd + x;
             let mut col = unpack(px[i]);
             let mut couvert = 0.0f32;
             // derrière : petits, serrés, bleuis
@@ -481,6 +512,7 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
             bois[i] = (couvert * 255.0) as u8;
         }
     }
+    });
     // le sol : l'herbe de la saison en petites touches, le chemin pavé depuis la porte
     let (herbe, touffe, sombre) = match se {
         Saison::Automne => (hex(0x6f6f30), hex(0x8a7a34), hex(0x5a5a28)),
@@ -1079,6 +1111,27 @@ fn chateau_et_viaduc(px: &mut [u32], voile: &mut [u8], c: &Cadre, sky: &Ciel, se
             voile[i] = 0;
         }
     }
+}
+
+/// Partage les rangées de `px` (et de leur `voile`), de `wd` pixels, entre les cœurs ; `f` reçoit chaque bande et le
+/// numéro de sa première rangée. Chaque fil pose les paliers de la cour fine, qui sont propres à chaque fil.
+fn sur_les_coeurs<F: Fn(&mut [u32], &mut [u8], usize) + Sync>(px: &mut [u32], voile: &mut [u8], wd: usize, f: F) {
+    let rangees = px.len() / wd.max(1);
+    let fils = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(rangees.max(1));
+    if fils <= 1 || rangees < 16 {
+        f(px, voile, 0);
+        return;
+    }
+    let par = rangees.div_ceil(fils);
+    let f = &f;
+    std::thread::scope(|s| {
+        for (k, (p, v)) in px.chunks_mut(par * wd).zip(voile.chunks_mut(par * wd)).enumerate() {
+            s.spawn(move || {
+                paliers(PALIERS);
+                f(p, v, k * par);
+            });
+        }
+    });
 }
 
 /// Un disque vu à travers la part de ciel du fond : derrière les monts, rien.
