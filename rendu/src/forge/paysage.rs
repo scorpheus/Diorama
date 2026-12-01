@@ -932,43 +932,60 @@ fn chateau_et_viaduc(px: &mut [u32], voile: &mut [u8], c: &Cadre, sky: &Ciel, se
         }
     }
 
-    // l'éperon rocheux qui porte le château (et le pilier où finit le viaduc) : un rocher qui sort de la chaîne haute et
-    // s'élargit vers le bas jusque derrière la chaîne proche, éclairé du côté du soleil, cerné, des névés sur ses
-    // corniches ; sans lui, le château flottait sur une dalle
+    // l'éperon rocheux qui porte le château (et le pilier où finit le viaduc) : un rocher d'un seul tenant qui sort de la
+    // chaîne haute et s'élargit vers le bas jusque derrière la chaîne proche ; sans lui, le château flottait sur une
+    // dalle. Ses bords ondulent d'un bruit lisse, ses strates penchent d'un trait d'un bord à l'autre, ombrées dessous et
+    // éclairées dessus, la lumière vient du côté du soleil ; l'hiver, la neige tient sur le rebord des strates. Scorpheus,
+    // 01-12 : les assises tirées au hasard, qui ressortaient chacune d'un coup avec un grain à elle, faisaient des pans de
+    // mur décalés.
     let eperon = |t: &mut Toile, g0: f32, d0: f32, v_haut: f32, graine: i64| {
         let roche = [lit(0x343e52), lit(0x46526a), lit(0x5c6a84), lit(0x74849e)];
-        let neige = lit(if hiver { 0xf2f6fa } else { 0xc8d2e2 });
+        let neige = lit(0xf2f6fa);
         let (y_a, y_b) = (c.y(v_haut).floor() as i32, c.y(v_haut + 14.0).ceil() as i32);
-        // des assises de roche : à chaque corniche (tous les ~1,3 rang), la paroi ressort ou rentre d'un coup, de
-        // chaque côté ; la masse s'élargit vers le bas
-        let bords = |y: i32| -> (f32, f32) {
-            let v = (y as f32 + 0.5) / c.demi - v_haut;
-            let assise = (v / 1.3).floor();
-            let sg = (h(assise as i64 * 17 + graine) - 0.5) * 1.1;
-            let sd = (h(assise as i64 * 23 + graine + 3) - 0.5) * 1.1;
-            (c.x(g0 - v * 0.45 + sg), c.x(d0 + v * 0.4 + sd))
+        // les bords : la masse s'élargit vers le bas, ondulée d'un bruit lent et d'un plus fin, sans saut
+        let bords = |v: f32| -> (f32, f32) {
+            let creux = |k: i64| (roule(v / 2.6, graine + k) - 0.5) * 1.0 + (roule(v / 0.9, graine + k + 5) - 0.5) * 0.3;
+            (c.x(g0 - v * 0.45 + creux(0)), c.x(d0 + v * 0.4 + creux(1)))
         };
+        // les strates : une rangée tous les 2,4 rangs, qui penche du côté opposé au soleil et ondule à peine
+        let pas = 2.4;
+        let strate = |x: i32, v: f32| -> f32 {
+            let u = (x as f32 + 0.5) / c.cw;
+            (v - (u - g0) * 0.16 * dir.signum() + (roule(u / 1.7, graine + 2) - 0.5) * 0.45) / pas
+        };
+        let dv = 1.0 / c.demi;
         for y in y_a.max(0)..y_b.min(t.h as i32) {
             let v = (y as f32 + 0.5) / c.demi - v_haut;
-            let (g, d) = bords(y);
-            let (gh, dh) = bords(y - 1);
+            let (g, d) = bords(v);
             let (xa, xb) = (g.round() as i32, d.round() as i32);
-            let assise = (v / 1.3).floor() as i64;
             for x in xa..xb {
                 let f = (x - xa) as f32 / (xb - xa).max(1) as f32;
                 let cote = if dir >= 0.0 { f } else { 1.0 - f };
-                // des facettes de roche : la lumière selon le côté, troublée d'un bruit lisse qui penche (pas de pans
-                // réguliers, qui faisaient de la maçonnerie)
-                let pan = roule(x as f32 / (1.6 * c.cw) + v * 0.7, graine + assise);
-                let k = (cote * 2.4 + pan * 1.6 - 0.5).clamp(0.0, 3.0) as usize;
+                let s = strate(x, v);
+                let dans = s.rem_euclid(1.0);
+                // le dessus d'une strate (son premier pixel), et son dessous (le dernier, sous le rebord de la suivante)
+                let dessus = s.floor() != strate(x, v - dv).floor();
+                let dessous = s.floor() != strate(x, v + dv).floor();
+                // la lumière : le côté du soleil, le haut de chaque strate plus clair que son pied, un grain lisse qui
+                // court sur toute la paroi (le même d'une strate à l'autre)
+                let grain = roule((x as f32 + 0.5) / (1.5 * c.cw) + v * 0.25, graine + 3);
+                let k = (cote * 2.3 + grain * 1.1 + (0.5 - dans) * 0.9 - 0.35).clamp(0.0, 3.0) as usize;
                 let mut col = roche[k.min(3)];
-                // le dessus de chaque corniche, là où la paroi rentre, prend la neige (ou le névé l'été)
-                let corniche = (x as f32) < gh.round() || (x as f32) >= dh.round();
-                if corniche && y > y_a {
-                    col = neige;
+                if dessous && y > y_a {
+                    col = mix(col, hex(0x1c2030), 0.28);
+                }
+                if dessus && y > y_a {
+                    // l'hiver, la neige sur le rebord, par plaques le long de la strate ; sinon un liseré de lumière
+                    // côté soleil
+                    let plaque = roule((x as f32 + 0.5) / (0.9 * c.cw), graine + 7 + s.floor() as i64 * 13);
+                    if hiver && plaque > 0.5 {
+                        col = neige;
+                    } else if cote > 0.6 && plaque > 0.4 {
+                        col = roche[3];
+                    }
                 }
                 if y == y_a {
-                    col = roche[3];
+                    col = if hiver { neige } else { roche[3] };
                 }
                 // le flanc à l'ombre s'assombrit au bord ; pas de cerne noir autour
                 let ombre = if dir >= 0.0 { x == xa } else { x == xb - 1 };
