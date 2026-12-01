@@ -220,6 +220,10 @@ pub struct Monde {
     pub gauges: Option<bool>,
     /// Qui tient la scène ; rien : Scorpheus.
     pub perso: Option<Perso>,
+    /// Le téléphérique (Völund, ENRICHIR_20261201.md, 8) : depuis combien de tics la cabine a quitté le château avec
+    /// l'enveloppe d'une autre session ; rien : elle attend au château.
+    #[serde(default)]
+    pub cable: Option<i64>,
 }
 
 impl Default for Monde {
@@ -278,6 +282,7 @@ impl Default for Monde {
             rhum_traces: None,
             gauges: None,
             perso: None,
+            cable: None,
         }
     }
 }

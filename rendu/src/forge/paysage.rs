@@ -149,6 +149,8 @@ pub struct Paysage {
     pub derriere: Vec<u32>,
     pub derriere_sales: Vec<(i32, i32, i32, i32)>,
     derriere_emprise: Option<(i32, i32, i32, i32)>,
+    /// la cabine du téléphérique sur le calque des oiseaux : sa place et son enveloppe la dernière fois, et sa boîte
+    cabine_vue: Option<((i32, i32, bool), (i32, i32, i32, i32))>,
     /// pour le banc des shaders : les calques que le processeur aurait peints à leur place (ciel, cascades, roue)
     pub reference: bool,
     pub references: Vec<(&'static str, Vec<u32>)>,
@@ -275,17 +277,35 @@ impl Paysage {
                 self.derriere_emprise = Some((0, 0, c.w as i32, c.h as i32));
             }
             self.derriere_sales.clear();
-            if let Some((l, tt, r, b)) = self.derriere_emprise.take() {
-                for y in tt.max(0) as usize..(b.max(0) as usize).min(c.h) {
-                    self.derriere[y * c.w + l.max(0) as usize..y * c.w + (r.max(0) as usize).min(c.w)].fill(0);
+            let (dw, dh) = (c.w, c.h);
+            let effacer = |px: &mut [u32], (l, tt, r, b): (i32, i32, i32, i32)| {
+                for y in tt.max(0) as usize..(b.max(0) as usize).min(dh) {
+                    let (x0, x1) = (l.max(0) as usize, (r.max(0) as usize).min(dw));
+                    if x0 < x1 {
+                        px[y * dw + x0..y * dw + x1].fill(0);
+                    }
                 }
-                self.derriere_sales.push((l, tt, r, b));
+            };
+            if let Some(e) = self.derriere_emprise.take() {
+                effacer(&mut self.derriere, e);
+                self.derriere_sales.push(e);
+            }
+            // la cabine s'ôte le temps de mesurer les oiseaux, sa boîte reste à part
+            if let Some((_, e)) = self.cabine_vue {
+                effacer(&mut self.derriere, e);
             }
             calque(true);
             oiseaux(&mut Toile { px: &mut self.derriere, w: c.w, h: c.h }, &c, &sky, w, t);
-            calque(false);
             self.derriere_emprise = emprise(&self.derriere, c.w, c.h);
             self.derriere_sales.extend(self.derriere_emprise);
+            // puis se repeint ; elle ne part au GPU que quand elle a bougé
+            let cabine = if gala { None } else { cabine(&mut Toile { px: &mut self.derriere, w: c.w, h: c.h }, &c, &sky, w) };
+            calque(false);
+            if cabine.map(|x| x.0) != self.cabine_vue.map(|x| x.0) {
+                self.derriere_sales.extend(self.cabine_vue.map(|x| x.1));
+                self.derriere_sales.extend(cabine.map(|x| x.1));
+            }
+            self.cabine_vue = cabine;
             // le banc des shaders : ce que le processeur aurait peint à leur place
             self.references.clear();
             if self.reference {
@@ -307,6 +327,9 @@ impl Paysage {
                 nuages(&mut toile, &self.ciel, &c, &sky, t);
                 cascades(&mut toile, &self.bois, &c, &sky, plan, se, t);
                 oiseaux(&mut toile, &c, &sky, w, t);
+                if !gala {
+                    cabine(&mut toile, &c, &sky, w);
+                }
             }
             let mut haut = std::mem::take(&mut self.haut);
             let mut toile = if coupee {
@@ -999,6 +1022,24 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
             bois[i] = 255;
         }
     }
+    // le câble du téléphérique, de la poutre de l'avant-toit à la tour ouest du château (ENRICHIR 8) : il passe devant
+    // les monts et la forêt, et les nuages passent derrière lui
+    if !gala {
+        if let Some(p) = telepherique(c) {
+            let avant = t.px.to_vec();
+            let fil = sky.lit(hex(0x2a2d33), 0.0);
+            let n = ((p[2].0 - p[0].0).abs() + (p[2].1 - p[0].1).abs()) as i32 * 3 + 8;
+            for i in 0..=n {
+                let (x, y) = bezier(&p, i as f32 / n as f32);
+                t.poser(x.round() as i32, y.round() as i32, fil, 1.0);
+            }
+            for (i, (&q, &a)) in t.px.iter().zip(&avant).enumerate() {
+                if q != a {
+                    voile[i] = 0;
+                }
+            }
+        }
+    }
     // la lueur de la forge par la porte, le soir et la nuit
     if sky.spill > 0.0 && !gala {
         for y in (22.0 * c.demi) as usize..hd {
@@ -1037,12 +1078,13 @@ fn etang(cx: f32, to: f32) -> Vec<(f32, f32)> {
 
 /// Silhouette lointaine d'un château aux tours pointues (façon Poudlard) juché sur un éperon de la chaîne haute,
 /// prolongé d'un viaduc de pierre à arches au-dessus de la vallée brumeuse ; fenêtres dorées le soir et la nuit.
-fn chateau_et_viaduc(px: &mut [u32], voile: &mut [u8], c: &Cadre, sky: &Ciel, se: Saison) {
+/// La place du château (`uc`, `vc`) : au creux de la chaîne haute, dans le premier tiers de la cour ; rien dans une
+/// cour trop étroite.
+fn place_chateau(c: &Cadre) -> Option<(f32, f32)> {
     let room = c.to - c.from;
     if room < 16.0 {
-        return;
+        return None;
     }
-    let hiver = se == Saison::Hiver;
     let u_min = c.from + 7.5;
     let u_max = c.from + (room * 0.42).clamp(11.0, 40.0);
     let mut uc = (u_min + u_max) * 0.5;
@@ -1056,7 +1098,13 @@ fn chateau_et_viaduc(px: &mut [u32], voile: &mut [u8], c: &Cadre, sky: &Ciel, se
         }
         u_scan += 0.5;
     }
-    let vc = vc.clamp(7.8, 13.2);
+    Some((uc, vc.clamp(7.8, 13.2)))
+}
+
+fn chateau_et_viaduc(px: &mut [u32], voile: &mut [u8], c: &Cadre, sky: &Ciel, se: Saison) {
+    let room = c.to - c.from;
+    let Some((uc, vc)) = place_chateau(c) else { return };
+    let hiver = se == Saison::Hiver;
     let avant = px.to_vec();
     let loin_ch = 0.34;
     let dir = sky.cote;
@@ -2849,6 +2897,75 @@ fn avant_toit(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
     }
 }
 
+/// Le téléphérique (ENRICHIR_20261201.md, 8 ; planche_enrichir_tour3.html, `dessinDehors`) : son câble part du bout de
+/// la poutre de l'avant-toit, sous la gargouille, et rejoint la tour ouest du château en pendant un peu. Le départ, le
+/// point qui tire la courbe vers le bas, l'arrivée, en pixels d'art ; rien sans château, ou s'il n'est pas assez à
+/// droite de l'avant-toit.
+fn telepherique(c: &Cadre) -> Option<[(f32, f32); 3]> {
+    let (uc, vc) = place_chateau(c)?;
+    let fin = c.from + 13.0;
+    let a = (c.x(fin + 0.2), c.y((fin - c.from) / 3.0 + 2.3));
+    let b = (c.x(uc - 3.5), c.y(vc - 1.9));
+    let dx = b.0 - a.0;
+    if dx < 6.0 * c.cw {
+        return None;
+    }
+    Some([a, (a.0 + 0.59 * dx, a.1 + 0.59 * (b.1 - a.1) + 0.12 * dx), b])
+}
+
+/// Le point de la courbe du câble à `s` (0 à l'avant-toit, 1 au château).
+fn bezier(p: &[(f32, f32); 3], s: f32) -> (f32, f32) {
+    let (q, m, v) = ((1.0 - s) * (1.0 - s), 2.0 * (1.0 - s) * s, s * s);
+    (q * p[0].0 + m * p[1].0 + v * p[2].0, q * p[0].1 + m * p[1].1 + v * p[2].1)
+}
+
+/// La cabine de laiton, suspendue par sa tige, ses deux vitres et sa porte ; l'enveloppe qu'elle descend.
+const CABINE: [&str; 7] = ["...k...", "...k...", "YYYYYYY", "yccbccy", "yccbccy", "ddddddd", ".d...d."];
+const ENVELOPPE: [&str; 4] = ["lpppppl", "plppplp", "pplplpp", "ppplppp"];
+/// Le trajet en secondes : la descente vers l'avant-toit, l'attente qu'on prenne l'enveloppe, la remontée.
+const DESCENTE: f32 = 7.0;
+const ATTENTE: f32 = 5.0;
+
+/// Où en est la cabine sur le câble (0 à l'avant-toit, 1 au château) et si elle porte l'enveloppe, `e` secondes après
+/// son départ : elle descend, attend, puis remonte à vide.
+fn trajet(e: Option<f32>) -> (f32, bool) {
+    let lisse = |x: f32| x * x * (3.0 - 2.0 * x);
+    match e {
+        Some(e) if e < DESCENTE => (1.0 - lisse(e / DESCENTE), true),
+        Some(e) if e < DESCENTE + ATTENTE => (0.0, true),
+        Some(e) if e < 2.0 * DESCENTE + ATTENTE => (lisse((e - DESCENTE - ATTENTE) / DESCENTE), false),
+        _ => (1.0, false),
+    }
+}
+
+/// Peint la cabine où le trajet l'a menée ; rend sa place, si elle porte l'enveloppe, et sa boîte.
+fn cabine(t: &mut Toile, c: &Cadre, sky: &Ciel, w: &Monde) -> Option<((i32, i32, bool), (i32, i32, i32, i32))> {
+    let p = telepherique(c)?;
+    let (s, enveloppe) = trajet(w.cable.map(|a| a as f32 * super::TIC));
+    let (x, y) = bezier(&p, s);
+    let (x, y) = (x.round() as i32 - 3, y.round() as i32);
+    let lit = |k: u32| sky.lit(hex(k), 0.0);
+    // les vitres s'allument le soir et la nuit, comme les fenêtres du château
+    let vitre = if sky.nuit || sky.soir { hex(0xffd468) } else { lit(0x8fe9ff) };
+    lettres(t, x, y, &CABINE, false, &|l| match l {
+        b'k' => Some(lit(0x2a2d33)),
+        b'Y' => Some(lit(0xe2b45e)),
+        b'y' => Some(lit(0xc8963e)),
+        b'd' => Some(lit(0x8a5a22)),
+        b'b' => Some(lit(0x5a3416)),
+        b'c' => Some(vitre),
+        _ => None,
+    });
+    if enveloppe {
+        lettres(t, x, y + 8, &ENVELOPPE, false, &|l| match l {
+            b'p' => Some(lit(0xf3efe6)),
+            b'l' => Some(lit(0x8a7a5e)),
+            _ => None,
+        });
+    }
+    Some(((x, y, enveloppe), (x, y, x + 7, y + 12)))
+}
+
 // Les petites bêtes de la cour, dessinées à la main en lettres (un pixel d'art par lettre), vues de côté, tournées vers
 // la droite : le lapin assis et en plein bond, l'écureuil qui grimpe, le poisson qui saute, le papillon ailes ouvertes et
 // fermées.
@@ -3066,5 +3183,37 @@ fn lucioles(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
             t.disque(c.x(u), c.y(v), 5.2, hex(0x38a4ee), respire * 0.24, 1.0);
             t.disque(c.x(u), c.y(v), 1.8, hex(0xa8f4ff), respire * 0.9, 0.3);
         }
+    }
+}
+
+#[cfg(test)]
+mod essais_telepherique {
+    use super::*;
+
+    /// La cabine descend avec l'enveloppe, attend à l'avant-toit, remonte à vide et se range au château.
+    #[test]
+    fn la_cabine_descend_attend_et_remonte() {
+        assert_eq!(trajet(None), (1.0, false));
+        assert_eq!(trajet(Some(0.0)), (1.0, true));
+        let (s, env) = trajet(Some(DESCENTE / 2.0));
+        assert!((s - 0.5).abs() < 1e-3 && env);
+        assert_eq!(trajet(Some(DESCENTE + 1.0)), (0.0, true));
+        let (s, env) = trajet(Some(DESCENTE + ATTENTE + DESCENTE / 2.0));
+        assert!((s - 0.5).abs() < 1e-3 && !env);
+        assert_eq!(trajet(Some(2.0 * DESCENTE + ATTENTE)), (1.0, false));
+        // le cerveau de Völund compte le même trajet en tics de 150 ms (cerveau::TRAJET_CABINE)
+        assert_eq!(((2.0 * DESCENTE + ATTENTE) / super::super::TIC).round() as i64, 127);
+    }
+
+    /// Le câble va de la pointe de l'avant-toit à un château bien à sa droite, en pendant ; sans place, pas de câble.
+    #[test]
+    fn le_cable_va_de_l_avant_toit_au_chateau() {
+        let large = Cadre { left: 0, w: 640, h: 200, cw: 6.0, demi: 6.0, from: 0.0, to: 106.0 };
+        let p = telepherique(&large).expect("un château à droite de l'avant-toit");
+        assert!(p[2].0 > p[0].0 + 6.0 * large.cw);
+        let corde = p[0].1 + (p[2].1 - p[0].1) * 0.5;
+        assert!(bezier(&p, 0.5).1 > corde, "le câble pend");
+        let etroite = Cadre { to: 14.0, ..large };
+        assert!(telepherique(&etroite).is_none());
     }
 }

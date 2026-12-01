@@ -502,6 +502,9 @@ impl Monde {
         if let Some(m) = w.messenger.as_mut() {
             m.age += e;
         }
+        if let Some(a) = w.cable.as_mut() {
+            *a += e;
+        }
         if let Some(r) = w.rare.as_mut() {
             r.age += e;
         }
