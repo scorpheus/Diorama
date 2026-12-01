@@ -353,6 +353,7 @@ impl Paysage {
             if !gala {
                 petites_betes(&mut toile, &c, &sky, plan, se, t);
                 dragonnets(&mut toile, &c, &sky, plan, t);
+                rat_rod(&mut toile, &c, &sky, plan, se, w, t);
             }
             lucioles(&mut toile, &c, &sky, se, t);
             if !gala {
@@ -2966,6 +2967,300 @@ fn cabine(t: &mut Toile, c: &Cadre, sky: &Ciel, w: &Monde) -> Option<((i32, i32,
     Some(((x, y, enveloppe), (x, y, x + 7, y + 12)))
 }
 
+/// La place du rat rod (ENRICHIR_20261201.md, 9 ; planche_enrichir.html, `voiture`) : garé à droite du bonhomme de
+/// neige, ses roues au sol de la cour. Son coin à gauche, au sol, en pixels d'art ; rien si le puits, l'arbre ou la roue
+/// lui prennent la place.
+fn place_rat_rod(c: &Cadre, plan: &Plan) -> Option<(i32, i32)> {
+    let x0 = c.x(c.from + 21.0).round() as i32;
+    let libre = |u: f32| c.x(u) > (x0 + RAT_ROD_L + 4) as f32;
+    let place = libre(c.to - 1.0)
+        && plan.well.is_none_or(|p| libre(p as f32 - 2.5))
+        && libre(plan.tree.0 as f32 - 1.5)
+        && plan.wheel.is_none_or(|r| libre(r as f32 - 10.0));
+    place.then(|| (x0, c.y(SOL + 1.2).round() as i32))
+}
+
+/// La largeur du rat rod, en pixels d'art.
+const RAT_ROD_L: i32 = 46;
+/// Le chat du toit, en marche et endormi (planche_enrichir.html, `CHAT_MARCHE`, `CHAT_DORT`).
+const CHAT_MARCHE: [&str; 4] = ["k.k.....", "kek....k", "kkkkkkkk", "k.k..k.k"];
+const CHAT_MARCHE_2: [&str; 4] = ["k.k.....", "kek....k", "kkkkkkkk", ".k.kk.k."];
+const CHAT_DORT: [&str; 4] = ["k.k.....", "kgkk....", "kkkkkkkk", "kkkkkkkk"];
+const CHAT_DORT_2: [&str; 4] = ["k.k.....", "kgkk....", "kkkkkkk.", "kkkkkkkk"];
+/// Au repos, la neige du toit gagne une rangée toutes les 4 minutes, le givre couvre le pare-brise en 10 ; le chat
+/// s'en va quand la neige monte à 2,4 rangées.
+const NEIGE_S: f32 = 240.0;
+const GIVRE_S: f32 = 600.0;
+
+/// Une nappe de fumée : douce, transparente, qui s'élargit et s'éloigne du pot (pas de petit rond opaque).
+#[allow(clippy::too_many_arguments)]
+fn nappe(t: &mut Toile, pot: (f32, f32), age: f32, vie: f32, v: (f32, f32), r: (f32, f32), col: Rgb, a: f32) {
+    if !(0.0..vie).contains(&age) {
+        return;
+    }
+    let k = age / vie;
+    let a = a * if k < 0.15 { k / 0.15 } else { 1.0 - (k - 0.15) / 0.85 };
+    // freinée par l'air : elle part vite et ralentit
+    let d = 1.0 - (-1.2 * age).exp();
+    let (x, y) = (pot.0 + v.0 * d + (age * 2.1).sin() * 0.6, pot.1 + v.1 * d);
+    t.disque(x, y, r.0 + r.1 * age, col, a, 0.7);
+}
+
+/// Le rat rod qui vit (ENRICHIR_20261201.md, 9) : il tourne au ralenti quand la session travaille (la caisse frémit
+/// toutes les 1,4 s, une petite fumée au pot à chaque cycle) ; au repos, moteur coupé, le givre gagne le pare-brise, la
+/// neige s'épaissit sur le toit et un chat vient dormir sur le toit encore tiède ; à la reprise, les essuie-glaces
+/// balaient le givre ; au commit, un coup de gaz ; au test raté, il cale ; une session t'attend, les warnings
+/// battent ; la nuit, phares, feux arrière et flaque de lumière jaune.
+#[allow(clippy::too_many_arguments)]
+fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Monde, temps: f32) {
+    let Some(r) = &w.rod else { return };
+    let Some((bx, sol)) = place_rat_rod(c, plan) else { return };
+    let tic = super::TIC;
+    let s = |a: i64| a as f32 * tic;
+    let now = temps * tic;
+    let lit = |k: u32| sky.lit(hex(k), 0.0);
+    let froid = match se {
+        Saison::Hiver => 1.0,
+        Saison::Automne | Saison::Printemps => 0.55,
+        Saison::Ete => 0.0,
+    };
+    let repos = r.repos.map(s);
+    let gaz = r.gaz.map(s).filter(|e| *e < 3.5);
+    // calé 3,6 s, puis sa toux s'en va encore 2,4 s
+    let cale_fumee = r.cale.map(s).filter(|e| *e < 6.0);
+    let cale = cale_fumee.filter(|e| *e < 3.6);
+    let tourne = repos.is_none() && cale.is_none();
+    // le froid : les rangées de neige du toit (l'hiver), le givre du pare-brise et les essuie-glaces à la reprise
+    let (mut neige, mut givre, mut essuie) = (0.0f32, 0.0f32, None::<i32>);
+    if let Some(e) = repos {
+        neige = (e / NEIGE_S).min(3.0);
+        givre = (e / GIVRE_S).min(1.0) * 0.85 * froid;
+    } else if let Some((e, avant)) = r.reprise.map(|(a, b)| (s(a), s(b))) {
+        neige = (avant / NEIGE_S).min(3.0) * (1.0 - e / 5.0).max(0.0);
+        let g0 = (avant / GIVRE_S).min(1.0) * 0.85 * froid;
+        if g0 > 0.15 && e < 2.4 {
+            givre = g0;
+            essuie = Some(if e < 1.2 { 9 + (12.0 * e / 1.2).round() as i32 } else { 21 });
+        } else if g0 <= 0.15 {
+            givre = (g0 - e * 0.4).max(0.0);
+        }
+    }
+    let rangs_neige = if se == Saison::Hiver { neige.round() as i32 } else { 0 };
+    // la caisse : elle frémit au ralenti, l'arrière s'écrase au coup de gaz, elle tousse en redémarrant
+    let (mut dy_ar, mut dy_av) = (0, 0);
+    if tourne && now.rem_euclid(1.4) < 0.2 {
+        (dy_ar, dy_av) = (1, 1);
+    }
+    if gaz.is_some_and(|e| (0.15..1.25).contains(&e)) {
+        dy_ar = 1;
+    }
+    if let Some(e) = cale.filter(|e| *e >= 3.2) {
+        dy_ar = ((e * 20.0) as i32) & 1;
+        dy_av = dy_ar;
+    }
+    let by = sol - 20;
+    // les couleurs de la planche, à la lumière du ciel
+    let frame = lit(0x2a2a2e);
+    let (tire, rim, chrome, chrome_s) = (lit(0x18181c), lit(0x4a4e55), lit(0xd7dde2), lit(0x8f979f));
+    let (eng, eng_hi) = (lit(0x3e4348), lit(0x6c747c));
+    let (body, body_hi, body_s, rust) = (lit(0x7d7468), lit(0xa89c8a), lit(0x564f47), lit(0x8c4a2c));
+    let (glass, glass_hi, cop, cop_hi, lamp) = (lit(0x2b4250), lit(0x5d8aa0), lit(0xc27a3e), lit(0xe8a868), lit(0x5a5040));
+    let (neige_c, givre_c) = (lit(0xf2f6fa), lit(0xcfe4f2));
+    let (phare, feu, cligno) = (hex(0xffe08a), hex(0xff5a4a), hex(0xffb347));
+    let nuit = sky.nuit;
+    let clignote = r.attend && now.rem_euclid(1.2) < 0.6;
+    // la caisse : chaque point suit l'arrière ou l'avant
+    let q = |t: &mut Toile, x: i32, y: i32, col: Rgb| t.poser(bx + x, by + y + if x < 22 { dy_ar } else { dy_av }, col, 1.0);
+    let rect = |t: &mut Toile, x: i32, y: i32, l: i32, h: i32, col: Rgb| {
+        for j in 0..h {
+            for i in 0..l {
+                q(t, x + i, y + j, col);
+            }
+        }
+    };
+    // la flaque des phares, la nuit, sur la neige devant lui
+    if nuit {
+        let (cx, cy) = ((bx + 43) as f32, sol as f32);
+        for y in -3..5 {
+            for x in 0..26 {
+                let (dx, dy) = (x as f32 / 22.0, y as f32 / 4.0);
+                let f = 1.0 - dx * dx - dy * dy;
+                if f > 0.0 {
+                    t.poser((cx + x as f32) as i32, (cy + y as f32) as i32, phare, 0.38 * f);
+                }
+            }
+        }
+    }
+    // l'ombre sous lui
+    for x in 1..45 {
+        t.poser(bx + x, sol, hex(0x283246), 0.25);
+    }
+    // le châssis, le moteur, la caisse
+    rect(t, 2, 14, 42, 1, frame);
+    rect(t, 6, 12, 6, 1, frame);
+    q(t, 5, 13, frame);
+    q(t, 12, 13, frame);
+    rect(t, 26, 9, 9, 5, eng);
+    rect(t, 26, 9, 9, 1, eng_hi);
+    rect(t, 21, 11, 5, 3, eng);
+    rect(t, 27, 8, 3, 1, eng_hi);
+    rect(t, 31, 8, 3, 1, eng_hi);
+    rect(t, 5, 8, 20, 6, body);
+    rect(t, 3, 10, 2, 4, body);
+    q(t, 4, 9, body);
+    rect(t, 7, 6, 16, 2, body);
+    rect(t, 8, 5, 14, 1, body_hi);
+    // les vitres, que le givre gagne ; ce que l'essuie-glace a balayé reste net
+    for (x0, l) in [(9, 6), (16, 5)] {
+        for j in 0..2 {
+            for i in 0..l {
+                let xx = x0 + i;
+                let g = if essuie.is_some_and(|e| xx < e) { 0.0 } else { givre };
+                q(t, xx, 6 + j, if g > 0.0 { mix(glass, givre_c, g) } else { glass });
+            }
+        }
+    }
+    if givre < 0.3 || essuie.is_some() {
+        q(t, 9, 6, glass_hi);
+        q(t, 16, 6, glass_hi);
+    }
+    if let Some(e) = essuie {
+        q(t, e, 6, frame);
+        q(t, e, 7, frame);
+        q(t, e - 1, 8, frame);
+    }
+    rect(t, 5, 8, 20, 1, body_hi);
+    rect(t, 3, 13, 22, 1, body_s);
+    rect(t, 15, 9, 1, 4, body_s);
+    for i in 0..11 {
+        q(t, 5 + (h(i * 13 + 7) * 19.0) as i32, 9 + (h(i * 13 + 8) * 5.0) as i32, rust);
+    }
+    // la neige du toit
+    for k in 0..rangs_neige {
+        rect(t, 8 + k, 4 - k, 14 - 2 * k, 1, neige_c);
+    }
+    if rangs_neige > 0 {
+        q(t, 7, 5, neige_c);
+        rect(t, 5, 7, 2, 1, neige_c);
+        rect(t, 27, 5, 7, 1, neige_c);
+    }
+    // la calandre, les ailes, les phares et les feux
+    rect(t, 38, 7, 3, 7, chrome);
+    for y in [8, 10, 12] {
+        q(t, 39, y, frame);
+    }
+    for x in 3..=15 {
+        q(t, x, (15.0 - (38.0 - ((x - 9) * (x - 9)) as f32).max(0.0).sqrt()).round() as i32, body);
+    }
+    for x in 33..=41 {
+        q(t, x, (16.0 - (24.0 - ((x - 37) * (x - 37)) as f32).max(0.0).sqrt()).round() as i32, frame);
+    }
+    q(t, 41, 11, frame);
+    rect(t, 41, 9, 2, 2, if nuit { phare } else { lamp });
+    q(t, 3, 11, if nuit { feu } else { rust });
+    if clignote {
+        t.disque((bx + 42) as f32 + 0.5, (by + 12) as f32 + 0.5, 4.5, cligno, 0.35, 1.0);
+        t.disque((bx + 3) as f32, (by + 12) as f32 + 0.5, 4.5, cligno, 0.35, 1.0);
+        q(t, 42, 12, cligno);
+        q(t, 3, 12, cligno);
+        q(t, 2, 12, cligno);
+    }
+    // le filtre et ses trois cornets, les collecteurs de cuivre et le pot
+    rect(t, 27, 6, 7, 2, chrome);
+    rect(t, 27, 6, 7, 1, chrome_s);
+    for x in [28, 30, 32] {
+        rect(t, x, 4, 1, 2, chrome);
+    }
+    for i in 0..4 {
+        q(t, 27 + i * 2, 14, cop);
+        q(t, 27 + i * 2, 15, cop);
+    }
+    rect(t, 12, 16, 16, 1, cop);
+    q(t, 11, 16, cop_hi);
+    // le bout du pot, qui ressort derrière la roue arrière : la fumée part de là, sur la neige
+    rect(t, 1, 15, 3, 1, cop);
+    q(t, 0, 15, cop_hi);
+    // les roues, qui ne bougent pas avec la caisse
+    for (cx, cy, rr) in [(9, 15, 5), (37, 16, 4)] {
+        for y in -rr..=rr {
+            for x in -rr..=rr {
+                let d = ((x * x + y * y) as f32).sqrt();
+                if d <= rr as f32 + 0.3 {
+                    let col = if d <= 1.1 {
+                        chrome
+                    } else if d <= rr as f32 - 1.6 {
+                        rim
+                    } else {
+                        tire
+                    };
+                    t.poser(bx + cx + x, by + cy + y, col, 1.0);
+                }
+            }
+        }
+    }
+    // le chat : il vient dormir sur le toit encore tiède quand le moteur se tait, et repart quand la neige le recouvre
+    if let Some(e) = repos {
+        let poil = if nuit { lit(0x2a2628) } else { lit(0x3a3230) };
+        let chat = |l: u8| match l {
+            b'k' => Some(poil),
+            b'e' => Some(hex(0xffd25a)),
+            b'g' => Some(lit(0x4a4040)),
+            _ => None,
+        };
+        let part = 2.4 * NEIGE_S;
+        let pas = |e: f32| if (e * 2.5) as i32 % 2 == 1 { &CHAT_MARCHE } else { &CHAT_MARCHE_2 };
+        if e > 2.0 && e < part {
+            let p = ((e - 2.0) / 3.0).min(1.0);
+            let x = (30.0 - 17.0 * p).round() as i32;
+            let image = if p < 1.0 { pas(e) } else if (e / 3.0) as i32 % 2 == 1 { &CHAT_DORT } else { &CHAT_DORT_2 };
+            lettres(t, bx + x, by + 1 + dy_ar, image, false, &chat);
+        } else if e >= part && e < part + 3.0 {
+            let x = (13.0 - 20.0 * (e - part) / 3.0).round() as i32;
+            let y = 1 + if x < 6 { ((6 - x) as f32 * 0.8).round() as i32 } else { 0 };
+            lettres(t, bx + x, by + y, pas(e), false, &chat);
+        }
+    }
+    // la fumée du pot : un petit souffle bleuté à chaque cycle du ralenti, une grosse bouffée au coup de gaz, une noire
+    // quand il cale, une grise quand il redémarre en toussant
+    // sans paliers : arrondies au tiers, ces nappes légères disparaîtraient ou deviendraient des ronds pleins
+    paliers(0);
+    let pot = ((bx - 1) as f32, (by + 15 + dy_ar) as f32 + 0.5);
+    if tourne {
+        for k in 0..2 {
+            let age = now.rem_euclid(1.4) + k as f32 * 1.4;
+            nappe(t, pot, age, 2.6, (-6.0, -4.0), (1.0, 2.0), hex(0x7a889e), 0.55);
+        }
+    }
+    if let Some(e) = gaz {
+        for k in 0..4 {
+            let d = k as f32 * 0.12;
+            nappe(t, (pot.0 - k as f32, pot.1), e - d, 3.0, (-12.0 + k as f32, -4.0 - k as f32), (1.5, 3.5), hex(0x7c818c), 0.6);
+        }
+        // la flamme courte au pot
+        if e < 0.6 {
+            let a = 1.0 - e / 0.6;
+            let long = (4.0 * a + 1.0).round() as i32;
+            for i in 1..=long {
+                t.poser(pot.0 as i32 - i, pot.1 as i32, hex(0xffc85a), a);
+                if i <= long / 2 + 1 {
+                    t.poser(pot.0 as i32 - i, pot.1 as i32, hex(0xfffadc), a);
+                }
+            }
+            t.poser(pot.0 as i32 - 1, pot.1 as i32 - 1, hex(0xffc85a), a * 0.6);
+            t.poser(pot.0 as i32 - 1, pot.1 as i32 + 1, hex(0xffc85a), a * 0.6);
+        }
+    }
+    if let Some(e) = cale_fumee {
+        for k in 0..4 {
+            nappe(t, (pot.0 - k as f32 * 0.5, pot.1), e - k as f32 * 0.1, 3.4, (-6.0, -5.5 - k as f32), (1.5, 3.2), hex(0x28282c), 0.7);
+        }
+        if e >= 3.2 {
+            nappe(t, pot, e - 3.2, 2.4, (-5.0, -3.0), (1.0, 2.4), hex(0x686870), 0.5);
+        }
+    }
+    paliers(PALIERS);
+}
+
 // Les petites bêtes de la cour, dessinées à la main en lettres (un pixel d'art par lettre), vues de côté, tournées vers
 // la droite : le lapin assis et en plein bond, l'écureuil qui grimpe, le poisson qui saute, le papillon ailes ouvertes et
 // fermées.
@@ -3215,5 +3510,23 @@ mod essais_telepherique {
         assert!(bezier(&p, 0.5).1 > corde, "le câble pend");
         let etroite = Cadre { to: 14.0, ..large };
         assert!(telepherique(&etroite).is_none());
+    }
+}
+
+#[cfg(test)]
+mod essais_rat_rod {
+    use super::*;
+
+    /// Le rat rod se gare à droite du bonhomme de neige quand la cour a la place, et nulle part dans une cour étroite.
+    #[test]
+    fn le_rat_rod_se_gare_seulement_s_il_a_la_place() {
+        let y = super::super::YARD;
+        let large = Cadre { left: 0, w: 900, h: 160, cw: 4.5, demi: 4.75, from: y as f32, to: (y + 190) as f32 };
+        let plan = super::super::cour::Cour::fine().layout(y, y + 190).clone();
+        let (x, sol) = place_rat_rod(&large, &plan).expect("une grande cour a la place");
+        assert!(x as f32 > large.x(large.from + 20.2) && sol > 0);
+        let etroite = Cadre { to: (y + 40) as f32, ..large };
+        let plan = super::super::cour::Cour::fine().layout(y, y + 40).clone();
+        assert!(place_rat_rod(&etroite, &plan).is_none());
     }
 }

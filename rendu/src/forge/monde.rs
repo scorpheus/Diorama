@@ -133,6 +133,26 @@ pub struct Messager {
     pub age: i64,
 }
 
+/// Le rat rod garé dans la cour (Völund, ENRICHIR_20261201.md, 9) : ce que la session lui fait vivre, en tics.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RatRod {
+    /// depuis combien de tics la session se repose ; rien : elle travaille, il tourne au ralenti
+    #[serde(default)]
+    pub repos: Option<i64>,
+    /// depuis combien de tics elle a repris, et combien de tics avait duré son repos (le givre, la neige du toit)
+    #[serde(default)]
+    pub reprise: Option<(i64, i64)>,
+    /// depuis combien de tics le dernier commit : un coup de gaz
+    #[serde(default)]
+    pub gaz: Option<i64>,
+    /// depuis combien de tics le dernier test raté : il cale
+    #[serde(default)]
+    pub cale: Option<i64>,
+    /// une session t'attend : les warnings battent
+    #[serde(default)]
+    pub attend: bool,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Rare {
     pub kind: Rarete,
@@ -224,6 +244,9 @@ pub struct Monde {
     /// l'enveloppe d'une autre session ; rien : elle attend au château.
     #[serde(default)]
     pub cable: Option<i64>,
+    /// Le rat rod de la cour (Völund, ENRICHIR_20261201.md, 9) ; rien : pas de rat rod.
+    #[serde(default)]
+    pub rod: Option<RatRod>,
 }
 
 impl Default for Monde {
@@ -283,6 +306,7 @@ impl Default for Monde {
             gauges: None,
             perso: None,
             cable: None,
+            rod: None,
         }
     }
 }
