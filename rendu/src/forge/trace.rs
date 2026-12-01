@@ -38,6 +38,26 @@ pub fn smooth(a: f32, b: f32, v: f32) -> f32 {
 
 thread_local! {
     static PALIERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static CALQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Le dessin se fait sur un calque transparent, en couleurs prémultipliées (§15.144, étape 5) : ce qui est posé à
+/// demi s'y mêle comme il se mêlerait, une fois le calque posé, à ce qui est dessous.
+pub fn calque(oui: bool) {
+    CALQUE.with(|c| c.set(oui));
+}
+
+/// `c` vu à travers `a`, posé sur le pixel `d` : mêlé à lui, ou sur un calque (`calque`), composé par-dessus.
+#[inline]
+pub fn meler(d: u32, c: Rgb, a: f32) -> u32 {
+    if !CALQUE.with(|k| k.get()) {
+        return pack(mix(unpack(d), c, a));
+    }
+    let da = (d >> 24) as f32 / 255.0;
+    let q = unpack(d);
+    let b = |v: f32| (v + 0.5).clamp(0.0, 255.0) as u32;
+    let oa = a + da * (1.0 - a);
+    (b(oa * 255.0) << 24) | (b(c[0] * a + q[0] * (1.0 - a)).min(b(oa * 255.0)) << 16) | (b(c[1] * a + q[1] * (1.0 - a)).min(b(oa * 255.0)) << 8) | b(c[2] * a + q[2] * (1.0 - a)).min(b(oa * 255.0))
 }
 
 /// Les bords nets du pixel art (la cour fine, paysage.rs) : l'opacité de chaque pixel posé arrondie à `n` paliers ;
@@ -71,7 +91,7 @@ impl Toile<'_> {
             return;
         }
         let i = y as usize * self.w + x as usize;
-        self.px[i] = if a >= 1.0 { pack(c) } else { pack(mix(unpack(self.px[i]), c, a)) };
+        self.px[i] = if a >= 1.0 { pack(c) } else { meler(self.px[i], c, a) };
     }
 
     /// Un polygone plein (pair-impair), bords lissés.
@@ -140,7 +160,7 @@ impl Toile<'_> {
             for (k, p) in cov[lo..hi].iter_mut().zip(&mut ligne[lo..hi]) {
                 if *k > 0.0 {
                     let al = a * k.min(1.0);
-                    *p = if al >= 0.999 { plein } else { pack(mix(unpack(*p), c, al)) };
+                    *p = if al >= 0.999 { plein } else { meler(*p, c, al) };
                     *k = 0.0;
                 }
             }

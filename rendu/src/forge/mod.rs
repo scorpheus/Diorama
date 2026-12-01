@@ -165,6 +165,8 @@ pub struct Couches<'a> {
     pub cour: Option<(&'a [u32], PlaceArt)>,
     /// l'intérieur pour le shader (étape 3), à la place de `interieur`
     pub interieur_gpu: Option<InterieurGpu<'a>>,
+    /// la cour coupée pour le GPU (étape 5) : `cour` n'a que ce qui passe derrière l'arbre
+    pub cour_gpu: Option<CourGpu<'a>>,
     /// les sprites et les détails fins, posés par-dessus (prémultipliés, transparents ailleurs), et ce qui en a changé
     pub sur: &'a [u32],
     pub sur_sales: &'a [(i32, i32, i32, i32)],
@@ -188,6 +190,16 @@ pub struct InterieurGpu<'a> {
     pub demi: f32,
     pub yard: i32,
     pub sh: i32,
+}
+
+/// La cour coupée pour le GPU (§15.144, étape 5) : la forme de l'arbre au repos (et sa version, qui avance quand
+/// elle est refaite), son balancement, et ce qui passe devant lui, à la place de la cour (`Couches::cour`).
+#[allow(dead_code)]
+pub struct CourGpu<'a> {
+    pub arbre: &'a [u32],
+    pub arbre_version: u64,
+    pub balance: paysage::ArbreGpu,
+    pub haut: &'a [u32],
 }
 
 /// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
@@ -615,6 +627,7 @@ impl SceneForge {
                 sh: SH,
             }),
             cour: self.paysage.place.map(|p| (self.paysage.art(), p)),
+            cour_gpu: self.paysage.place.filter(|_| self.paysage.coupee).map(|_| CourGpu { arbre: &self.paysage.arbre, arbre_version: self.paysage.arbre_version, balance: self.paysage.balance, haut: &self.paysage.haut }),
             sur: &self.sur,
             sur_sales: &self.sur_sales,
             ajout: &self.ajout,
@@ -761,7 +774,8 @@ impl crate::scene::Scene for SceneForge {
             if let Some(cadre) = cadre_cour(x0, cols, cw, ch, h).filter(|_| self.forge.cour.fin) {
                 let _c = chrono(3);
                 let plan = self.forge.cour.layout(YARD, cadre.to as i32).clone();
-                if let Some(z) = self.paysage.composer(w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
+                let couper = self.gpu && !VERIFIER.load(Ordering::Relaxed);
+                if let Some(z) = self.paysage.composer(couper, w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
                     zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                 }
             }

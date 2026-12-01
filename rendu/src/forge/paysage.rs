@@ -11,6 +11,7 @@
 use std::f32::consts::PI;
 
 use super::baie::Cadre;
+use super::trace::{calque, meler};
 use super::cour::{self, Plan};
 use super::monde::{Monde, Rarete, Saison};
 use super::pixels::hasard;
@@ -126,19 +127,34 @@ pub struct Paysage {
     pub grain: usize,
     /// où se pose `buf`, la cour à la résolution d'art, après la dernière image (la couche de Völund, §15.144)
     pub place: Option<super::PlaceArt>,
+    /// la dernière image a été coupée pour le GPU (§15.144, étape 5) : `buf` n'a que ce qui passe derrière l'arbre,
+    /// `arbre` sa forme au repos (refaite quand sa clé change, `arbre_version` en avance alors), `haut` ce qui passe
+    /// devant (prémultiplié, transparent ailleurs), `balance` son balancement
+    pub coupee: bool,
+    pub arbre: Vec<u32>,
+    pub arbre_version: u64,
+    arbre_cle: Option<(Vec<i64>, i32, u64)>,
+    pub haut: Vec<u32>,
+    pub balance: ArbreGpu,
 }
 
 impl Paysage {
     /// Peint la cour fine sous les cellules transparentes du rectangle `c` de `pixels` ; rend ce rectangle.
     #[allow(clippy::too_many_arguments)]
     pub fn peindre(&mut self, pixels: &mut [u32], pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
+        self.coupee = false;
         self.peindre_en(Some(pixels), pw, ph, c, w, plan, travail)
     }
 
     /// La cour en couche (§15.144) : faite à la résolution d'art dans `buf` (`art`), sans rien poser à l'écran.
     #[allow(clippy::too_many_arguments)]
-    pub fn composer(&mut self, pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
-        self.peindre_en(None, pw, ph, c, w, plan, travail)
+    /// Avec `couper`, l'arbre et ce qui passe devant lui à part, pour le GPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn composer(&mut self, couper: bool, pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
+        self.coupee = couper;
+        let z = self.peindre_en(None, pw, ph, c, w, plan, travail);
+        self.coupee &= self.place.is_some();
+        z
     }
 
     /// La cour à la résolution d'art, telle que la dernière image l'a faite.
@@ -188,13 +204,37 @@ impl Paysage {
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
         buf.extend_from_slice(&self.fond);
+        let coupee = self.coupee;
+        if coupee {
+            // la forme de l'arbre au repos, refaite quand la cour ou la saison changent
+            let cle_arbre = (cle_complete(&self.cle), plan.tree.0, plan.tree.1.to_bits());
+            if self.arbre_cle.as_ref() != Some(&cle_arbre) || self.arbre.len() != c.w * c.h {
+                self.arbre = vec![0; c.w * c.h];
+                calque(true);
+                arbre(&mut Toile { px: &mut self.arbre, w: c.w, h: c.h }, &c, &sky, plan, se, t, Partie::Repos);
+                calque(false);
+                self.arbre_cle = Some(cle_arbre);
+                self.arbre_version += 1;
+            }
+            self.balance = arbre_gpu(&c, &sky, plan, t);
+            self.haut.clear();
+            self.haut.resize(c.w * c.h, 0);
+        }
         {
             let mut toile = Toile { px: &mut buf, w: c.w, h: c.h };
             etoiles(&mut toile, &self.ciel, &c, &sky, t);
             nuages(&mut toile, &self.ciel, &c, &sky, t);
             cascades(&mut toile, &self.bois, &c, &sky, plan, se, t);
             oiseaux(&mut toile, &c, &sky, w, t);
-            arbre(&mut toile, &c, &sky, plan, se, t);
+            let mut haut = std::mem::take(&mut self.haut);
+            let mut toile = if coupee {
+                // ce qui passe devant l'arbre, sur son calque
+                calque(true);
+                Toile { px: &mut haut, w: c.w, h: c.h }
+            } else {
+                toile
+            };
+            arbre(&mut toile, &c, &sky, plan, se, t, if coupee { Partie::Vivant } else { Partie::Tout });
             puits(&mut toile, &c, &sky, plan, se, t);
             moulin(&mut toile, &mut self.roue, &c, &sky, plan, se, t, travail);
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
@@ -209,6 +249,8 @@ impl Paysage {
             if !gala {
                 avant_toit(&mut toile, &c, &sky, se, t);
             }
+            calque(false);
+            self.haut = haut;
         }
         paliers(0);
         // agrandie, sous les cellules transparentes seulement : la porte, la pluie, la neige et ce qui se tient dans la
@@ -249,6 +291,11 @@ impl Paysage {
         self.buf = buf;
         Some((ecran.left, 0, ecran.left + ecran.w as i32, ecran.h as i32))
     }
+}
+
+/// La clé du fond, à garder avec la forme de l'arbre.
+fn cle_complete(cle: &Option<Vec<i64>>) -> Vec<i64> {
+    cle.clone().unwrap_or_default()
 }
 
 /// Le fond immobile : le ciel et son astre, l'arc-en-ciel, les trois chaînes et leur neige, la forêt et ses sapins,
@@ -1540,13 +1587,42 @@ fn feuillage(se: Saison) -> Option<[Rgb; 4]> {
 
 /// Le grand Mallorn / chêne féerique : ses branches en éventail, deux lanternes de fer forgé suspendues aux branches basses,
 /// sa couronne en grappes qui se balancent au vent, et ses feuilles d'or ou pétales qui tombent en tournoyant.
-fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32) {
+/// Ce que `arbre` peint : tout ; sa forme au repos, sans balancement ni ce qui vit dessus (la couche que le GPU
+/// balance, §15.144 étape 5) ; ou seulement ce qui vit dessus (les feuilles qui tombent, les lanternes).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Partie {
+    Tout,
+    Repos,
+    Vivant,
+}
+
+/// Le balancement de l'arbre, tel que le GPU le refait sur sa forme au repos : chaque rangée d'art `y` glisse de
+/// `sin(phase + v / 3) × vent × clamp((ty + r − v) / 2r, 0, 1) × cw` pixels, `v = (y + 0,5) / demi`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ArbreGpu {
+    pub phase: f32,
+    pub vent: f32,
+    pub ty: f32,
+    pub r: f32,
+    pub cw: f32,
+    pub demi: f32,
+}
+
+/// Le balancement de l'arbre de `plan` à l'instant `temps`.
+fn arbre_gpu(c: &Cadre, sky: &Ciel, plan: &Plan, temps: f32) -> ArbreGpu {
+    let r = plan.tree.1 as f32;
+    let (vent, rythme) = if sky.orage { (1.4, 3.0) } else { (0.6, 7.0) };
+    ArbreGpu { phase: ((temps / rythme) as f64).rem_euclid(std::f64::consts::TAU) as f32, vent, ty: r + 0.5, r, cw: c.cw, demi: c.demi }
+}
+
+fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, partie: Partie) {
+    let (bois_, vivant) = (partie != Partie::Vivant, partie != Partie::Repos);
     let (tx, r) = (plan.tree.0 as f32 + 0.5, plan.tree.1 as f32);
     let ty = r + 0.5;
     let dir = sky.cote;
     let vent = if sky.orage { 1.4 } else { 0.6 };
     let rythme = if sky.orage { 3.0 } else { 7.0 };
-    let balance = |v: f32| (temps / rythme + v / 3.0).sin() * vent * ((ty + r - v) / (2.0 * r)).clamp(0.0, 1.0);
+    let balance = |v: f32| if partie == Partie::Repos { 0.0 } else { (temps / rythme + v / 3.0).sin() * vent * ((ty + r - v) / (2.0 * r)).clamp(0.0, 1.0) };
     let bois = sky.lit(hex(0x564232), 0.0);
     let mut attaches_lanternes = [(0.0f32, 0.0f32); 2];
     // les branches : trois paires depuis le tronc
@@ -1562,23 +1638,37 @@ fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f
                 attaches_lanternes[idx_c] = (um, vm);
             }
             let ep = (0.55 - i as f32 * 0.1) * c.cw;
-            t.trait_((c.x(u0), c.y(v0)), (c.x(um), c.y(vm)), ep, bois, 1.0);
-            t.trait_((c.x(um), c.y(vm)), (c.x(u1), c.y(v1)), ep * 0.7, bois, 1.0);
+            if bois_ {
+                t.trait_((c.x(u0), c.y(v0)), (c.x(um), c.y(vm)), ep, bois, 1.0);
+            }
+            if bois_ {
+                t.trait_((c.x(um), c.y(vm)), (c.x(u1), c.y(v1)), ep * 0.7, bois, 1.0);
+            }
             let longueur = ((u1 - um).powi(2) + (v1 - vm).powi(2)).sqrt();
             for (j, (du, dv)) in [(0.55f32, -0.75f32), (0.9, -0.2), (0.1, -1.0)].iter().enumerate() {
                 let l = longueur * (0.45 + h(i as i64 * 13 + j as i64 + if cote > 0.0 { 7 } else { 0 }) * 0.3);
                 let (ur, vr) = (u1 + cote * du * l, v1 + dv * l);
-                t.trait_((c.x(u1), c.y(v1)), (c.x(ur), c.y(vr)), ep * 0.35, bois, 1.0);
+                if bois_ {
+                    t.trait_((c.x(u1), c.y(v1)), (c.x(ur), c.y(vr)), ep * 0.35, bois, 1.0);
+                }
                 if se == Saison::Hiver {
-                    t.trait_((c.x(u1), c.y(v1) - 1.5), (c.x(ur), c.y(vr) - 1.5), 1.2, sky.lit(hex(0xeef2f8), 0.0), 0.8);
+                    if bois_ {
+                        t.trait_((c.x(u1), c.y(v1) - 1.5), (c.x(ur), c.y(vr) - 1.5), 1.2, sky.lit(hex(0xeef2f8), 0.0), 0.8);
+                    }
                 }
                 // et du milieu de la branche, un rameau de plus
                 let (us, vs) = (um + cote * du * l * 0.6, vm + dv * l * 0.7);
-                t.trait_((c.x(um), c.y(vm)), (c.x(us), c.y(vs)), ep * 0.3, bois, 1.0);
+                if bois_ {
+                    t.trait_((c.x(um), c.y(vm)), (c.x(us), c.y(vs)), ep * 0.3, bois, 1.0);
+                }
             }
             if se == Saison::Hiver {
-                t.trait_((c.x(u0), c.y(v0) - 0.3 * c.demi), (c.x(um), c.y(vm) - 0.3 * c.demi), 1.6, sky.lit(hex(0xeef2f8), 0.0), 0.9);
-                t.trait_((c.x(um), c.y(vm) - 0.25 * c.demi), (c.x(u1), c.y(v1) - 0.25 * c.demi), 1.4, sky.lit(hex(0xeef2f8), 0.0), 0.9);
+                if bois_ {
+                    t.trait_((c.x(u0), c.y(v0) - 0.3 * c.demi), (c.x(um), c.y(vm) - 0.3 * c.demi), 1.6, sky.lit(hex(0xeef2f8), 0.0), 0.9);
+                }
+                if bois_ {
+                    t.trait_((c.x(um), c.y(vm) - 0.25 * c.demi), (c.x(u1), c.y(v1) - 0.25 * c.demi), 1.4, sky.lit(hex(0xeef2f8), 0.0), 0.9);
+                }
             }
         }
     }
@@ -1597,39 +1687,41 @@ fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f
             .collect();
         let lumiere = |u: f32, v: f32| ((u - tx) * dir * 0.6 - (v - ty) * 0.8) / r;
         let contour = sky.lit(if se == Saison::Automne { hex(0x4a220a) } else { hex(0x10261a) }, 0.0);
-        for (i, &(u, v, g)) in grappes.iter().enumerate() {
-            grappe(t, c.x(u), c.y(v + 0.15 * g), g * c.demi + 1.0, contour, i as i64 * 5);
-        }
-        for (i, &(u, v, g)) in grappes.iter().enumerate() {
-            grappe(t, c.x(u), c.y(v + 0.15 * g), g * c.demi, couleurs[0], i as i64 * 5);
-        }
-        for (i, &(u, v, g)) in grappes.iter().enumerate() {
-            grappe(t, c.x(u - dir * 0.08 * g), c.y(v - 0.1 * g), g * 0.85 * c.demi, couleurs[1], i as i64 * 5 + 1);
-        }
-        for (i, &(u, v, g)) in grappes.iter().enumerate() {
-            if lumiere(u, v) > -0.15 {
-                grappe(t, c.x(u + dir * 0.25 * g), c.y(v - 0.32 * g), g * 0.55 * c.demi, couleurs[2], i as i64 * 5 + 2);
+        if bois_ {
+            for (i, &(u, v, g)) in grappes.iter().enumerate() {
+                grappe(t, c.x(u), c.y(v + 0.15 * g), g * c.demi + 1.0, contour, i as i64 * 5);
             }
-        }
-        // des feuilles en touches, pour le grain
-        for (i, &(u, v, g)) in grappes.iter().enumerate() {
-            for k in 0..7 {
-                let (du, dv) = ((h(i as i64 * 31 + k * 3) - 0.5) * 1.6 * g, (h(i as i64 * 31 + k * 3 + 1) - 0.5) * 1.6 * g);
-                if k % 2 == 1 && lumiere(u + du, v + dv) < 0.2 {
-                    continue;
+            for (i, &(u, v, g)) in grappes.iter().enumerate() {
+                grappe(t, c.x(u), c.y(v + 0.15 * g), g * c.demi, couleurs[0], i as i64 * 5);
+            }
+            for (i, &(u, v, g)) in grappes.iter().enumerate() {
+                grappe(t, c.x(u - dir * 0.08 * g), c.y(v - 0.1 * g), g * 0.85 * c.demi, couleurs[1], i as i64 * 5 + 1);
+            }
+            for (i, &(u, v, g)) in grappes.iter().enumerate() {
+                if lumiere(u, v) > -0.15 {
+                    grappe(t, c.x(u + dir * 0.25 * g), c.y(v - 0.32 * g), g * 0.55 * c.demi, couleurs[2], i as i64 * 5 + 2);
                 }
-                let teinte = if lumiere(u + du, v + dv) > 0.2 { couleurs[3] } else { couleurs[2] };
-                let fleur = se == Saison::Printemps && k == 0;
-                let (x, y) = (c.x(u + du) as i32, c.y(v + dv) as i32);
-                let teinte = if fleur { sky.lit(hex(0xf8c4d8), 0.0) } else { teinte };
-                t.poser(x, y, teinte, 1.0);
-                if k % 3 == 0 {
-                    t.poser(x + 1, y, teinte, 1.0);
+            }
+            // des feuilles en touches, pour le grain
+            for (i, &(u, v, g)) in grappes.iter().enumerate() {
+                for k in 0..7 {
+                    let (du, dv) = ((h(i as i64 * 31 + k * 3) - 0.5) * 1.6 * g, (h(i as i64 * 31 + k * 3 + 1) - 0.5) * 1.6 * g);
+                    if k % 2 == 1 && lumiere(u + du, v + dv) < 0.2 {
+                        continue;
+                    }
+                    let teinte = if lumiere(u + du, v + dv) > 0.2 { couleurs[3] } else { couleurs[2] };
+                    let fleur = se == Saison::Printemps && k == 0;
+                    let (x, y) = (c.x(u + du) as i32, c.y(v + dv) as i32);
+                    let teinte = if fleur { sky.lit(hex(0xf8c4d8), 0.0) } else { teinte };
+                    t.poser(x, y, teinte, 1.0);
+                    if k % 3 == 0 {
+                        t.poser(x + 1, y, teinte, 1.0);
+                    }
                 }
             }
         }
         // celles qui tombent, en tournoyant, le vent les prenant à gauche
-        if matches!(se, Saison::Automne | Saison::Printemps) {
+        if vivant && matches!(se, Saison::Automne | Saison::Printemps) {
             for i in 0..5i64 {
                 let periode = 150.0 + h(i * 3) * 90.0;
                 let age = temps + i as f32 * 53.0;
@@ -1652,7 +1744,7 @@ fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f
     let fer = sky.lit(hex(0x1e2028), 0.0);
     let feuillu = feuillage(se).is_some();
     for (idx, &(ub, vb)) in attaches_lanternes.iter().enumerate() {
-        if ub <= 0.0 {
+        if ub <= 0.0 || !vivant {
             continue;
         }
         let cote = if idx == 0 { -1.0 } else { 1.0 };
@@ -1950,7 +2042,10 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Pla
                 a.min(s - a) * d
             };
             let i = y as usize * t.w + x as usize;
-            let mut col = unpack(t.px[i]);
+            let fond = unpack(t.px[i]);
+            let mut col = fond;
+            // un bord cerné, mêlé à ce qui est dessous (sur un calque, composé par-dessus : `meler`)
+            let mut cerne_a = None;
             let eclaire = p.eclaire;
             // une bande de bois ou de fer : son bord tourné vers le haut éclairé, l'autre dans l'ombre, d'un pixel
             let bande = |d0: f32, d1: f32, base: Rgb, clair: Rgb, sombre: Rgb| {
@@ -1986,7 +2081,7 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Pla
                 if q.abs() < 0.42 {
                     col = if q * dir_lum.signum() > 0.18 { fois(l_9a6a38, eclaire) } else if q * dir_lum.signum() < -0.18 { fois(l_4a2c16, eclaire) } else { fois(l_7a4a24, eclaire) };
                 } else if q.abs() < 0.42 + e {
-                    col = mix(col, cerne, 0.8);
+                    cerne_a = Some(0.8);
                 }
             } else if d < r_god {
                 // l'anneau intérieur, planches jointes
@@ -2022,9 +2117,13 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, c: &Cadre, sky: &Ciel, plan: &Pla
                 // le bout des cloisons, qui dépasse
                 col = if d > r + 1.7 - e { cerne } else { fois(l_6a4228, eclaire) };
             } else if pres(10.0) < 0.36 + e && d < r + 1.7 {
-                col = mix(col, cerne, 0.7);
+                cerne_a = Some(0.7);
             }
-            t.px[i] = pack(col);
+            if let Some(a) = cerne_a {
+                t.px[i] = meler(t.px[i], cerne, a);
+            } else if col != fond {
+                t.px[i] = pack(col);
+            }
         }
     }
     // le bas de la roue dans l'étang
