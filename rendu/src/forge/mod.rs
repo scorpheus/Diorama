@@ -202,6 +202,14 @@ pub struct CourGpu<'a> {
     pub haut: &'a [u32],
     /// la roue du moulin pour son shader : sa table (et sa version), et la roue de l'image
     pub roue: Option<(&'a [[f32; 4]], u64, paysage::RoueGpu)>,
+    /// la version du fond immobile (`Couches::cour`), ses masques, le ciel et les cascades pour leurs shaders, et les
+    /// oiseaux sur leur calque avec ce qui en a changé
+    pub fond_version: u64,
+    pub masques: &'a [u32],
+    pub ciel: &'a paysage::CielGpu,
+    pub cascades: &'a [paysage::CascadeGpu],
+    pub derriere: &'a [u32],
+    pub derriere_sales: &'a [(i32, i32, i32, i32)],
 }
 
 /// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
@@ -635,6 +643,12 @@ impl SceneForge {
                 balance: self.paysage.balance,
                 haut: &self.paysage.haut,
                 roue: self.paysage.roue_gpu.roue.map(|r| (&self.paysage.roue_gpu.table[..], self.paysage.roue_gpu.version, r)),
+                fond_version: self.paysage.fond_version,
+                masques: &self.paysage.masques,
+                ciel: &self.paysage.ciel_gpu,
+                cascades: &self.paysage.cascades_gpu,
+                derriere: &self.paysage.derriere,
+                derriere_sales: &self.paysage.derriere_sales,
             }),
             sur: &self.sur,
             sur_sales: &self.sur_sales,
@@ -648,6 +662,19 @@ impl SceneForge {
     /// plus proche sous les transparentes, les détails fins de la pièce par-dessus.
     pub fn aplatir(&self, pixels: &mut [u32], w: usize, h: usize) {
         self.aplatir_zone(pixels, w, h, (0, 0, w, h));
+    }
+
+    /// Le banc des shaders de la cour (§15.144, étape 5) : la cour garde aussi ce que le processeur aurait peint à la
+    /// place du ciel, des cascades et de la roue, sur des calques à part.
+    #[allow(dead_code)]
+    pub fn reference_cour(&mut self, oui: bool) {
+        self.paysage.reference = oui;
+    }
+
+    /// Ces calques de la dernière image.
+    #[allow(dead_code)]
+    pub fn references_cour(&self) -> &[(&'static str, Vec<u32>)] {
+        &self.paysage.references
     }
 
     /// De même, dans la seule zone `(x0, y0, x1, y1)`.

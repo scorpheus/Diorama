@@ -138,6 +138,20 @@ pub struct Paysage {
     pub balance: ArbreGpu,
     /// la roue du moulin, que le GPU fait tourner
     pub roue_gpu: RoueSortie,
+    /// le fond immobile pour le GPU (§15.144, étape 5) : sa version (avance quand il est refait), et ses deux masques
+    /// par pixel, la part de ciel (octet bas) et celle de forêt (l'octet d'après)
+    pub fond_version: u64,
+    pub masques: Vec<u32>,
+    /// le ciel et les cascades, que le GPU peint sur le fond
+    pub ciel_gpu: CielGpu,
+    pub cascades_gpu: Vec<CascadeGpu>,
+    /// les oiseaux, sur leur calque, et ce qui en a changé (l'emprise d'avant et celle d'à présent)
+    pub derriere: Vec<u32>,
+    pub derriere_sales: Vec<(i32, i32, i32, i32)>,
+    derriere_emprise: Option<(i32, i32, i32, i32)>,
+    /// pour le banc des shaders : les calques que le processeur aurait peints à leur place (ciel, cascades, roue)
+    pub reference: bool,
+    pub references: Vec<(&'static str, Vec<u32>)>,
 }
 
 impl Paysage {
@@ -171,7 +185,11 @@ impl Paysage {
 
     /// La cour à la résolution d'art, telle que la dernière image l'a faite.
     pub fn art(&self) -> &[u32] {
-        &self.buf
+        if self.coupee {
+            &self.fond
+        } else {
+            &self.buf
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -211,12 +229,16 @@ impl Paysage {
             self.bois = vec![0; c.w * c.h];
             fond(&mut self.fond, &mut self.ciel, &mut self.bois, &c, &sky, w, se, plan, gala);
             self.cle = Some(cle);
+            self.fond_version += 1;
+            self.masques.clear();
         }
         let t = w.clock as f32;
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
-        buf.extend_from_slice(&self.fond);
         let coupee = self.coupee;
+        if !coupee {
+            buf.extend_from_slice(&self.fond);
+        }
         if !coupee {
             self.roue_gpu.roue = None;
         }
@@ -234,13 +256,58 @@ impl Paysage {
             self.balance = arbre_gpu(&c, &sky, plan, t);
             self.haut.clear();
             self.haut.resize(c.w * c.h, 0);
+            // le fond reste immobile : ses masques pour les shaders, le ciel et les cascades en nombres
+            if self.masques.len() != c.w * c.h {
+                self.masques = self.ciel.iter().zip(&self.bois).map(|(&v, &b)| v as u32 | (b as u32) << 8).collect();
+            }
+            let (teintes, a) = nuages_teintes(&sky);
+            self.ciel_gpu = CielGpu {
+                disques: etoiles_disques(&c, &sky, t).into_iter().map(|(x, y, r, k, a, d)| [x, y, r, a, k[0], k[1], k[2], d]).collect(),
+                nuages: nuages_places(&c, &sky, t).into_iter().map(|(g, hh, k)| [g, hh, k as i32]).collect(),
+                teintes: teintes.map(hex),
+                a,
+                paliers: PALIERS as f32,
+            };
+            self.cascades_gpu = cascades_gpu(&c, &sky, plan, se, t);
+            // les oiseaux sur leur calque, effacé à leur emprise d'avant
+            if self.derriere.len() != c.w * c.h {
+                self.derriere = vec![0; c.w * c.h];
+                self.derriere_emprise = Some((0, 0, c.w as i32, c.h as i32));
+            }
+            self.derriere_sales.clear();
+            if let Some((l, tt, r, b)) = self.derriere_emprise.take() {
+                for y in tt.max(0) as usize..(b.max(0) as usize).min(c.h) {
+                    self.derriere[y * c.w + l.max(0) as usize..y * c.w + (r.max(0) as usize).min(c.w)].fill(0);
+                }
+                self.derriere_sales.push((l, tt, r, b));
+            }
+            calque(true);
+            oiseaux(&mut Toile { px: &mut self.derriere, w: c.w, h: c.h }, &c, &sky, w, t);
+            calque(false);
+            self.derriere_emprise = emprise(&self.derriere, c.w, c.h);
+            self.derriere_sales.extend(self.derriere_emprise);
+            // le banc des shaders : ce que le processeur aurait peint à leur place
+            self.references.clear();
+            if self.reference {
+                calque(true);
+                let mut px = vec![0u32; c.w * c.h];
+                etoiles(&mut Toile { px: &mut px, w: c.w, h: c.h }, &self.ciel, &c, &sky, t);
+                nuages(&mut Toile { px: &mut px, w: c.w, h: c.h }, &self.ciel, &c, &sky, t);
+                self.references.push(("ciel", px));
+                let mut px = vec![0u32; c.w * c.h];
+                cascades(&mut Toile { px: &mut px, w: c.w, h: c.h }, &self.bois, &c, &sky, plan, se, t);
+                self.references.push(("cascades", px));
+                calque(false);
+            }
         }
         {
             let mut toile = Toile { px: &mut buf, w: c.w, h: c.h };
-            etoiles(&mut toile, &self.ciel, &c, &sky, t);
-            nuages(&mut toile, &self.ciel, &c, &sky, t);
-            cascades(&mut toile, &self.bois, &c, &sky, plan, se, t);
-            oiseaux(&mut toile, &c, &sky, w, t);
+            if !coupee {
+                etoiles(&mut toile, &self.ciel, &c, &sky, t);
+                nuages(&mut toile, &self.ciel, &c, &sky, t);
+                cascades(&mut toile, &self.bois, &c, &sky, plan, se, t);
+                oiseaux(&mut toile, &c, &sky, w, t);
+            }
             let mut haut = std::mem::take(&mut self.haut);
             let mut toile = if coupee {
                 // ce qui passe devant l'arbre, sur son calque
@@ -251,7 +318,11 @@ impl Paysage {
             };
             arbre(&mut toile, &c, &sky, plan, se, t, if coupee { Partie::Vivant } else { Partie::Tout });
             puits(&mut toile, &c, &sky, plan, se, t);
+            self.roue_gpu.reference = self.reference;
             moulin(&mut toile, &mut self.roue, if coupee { Some(&mut self.roue_gpu) } else { None }, &c, &sky, plan, se, t, travail);
+            if coupee && self.reference {
+                self.references.push(("roue", std::mem::take(&mut self.roue_gpu.ref_px)));
+            }
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
             if w.banquet && !gala {
                 banquet(&mut toile, &c, &sky, t);
@@ -1249,28 +1320,107 @@ fn disque_ciel(t: &mut Toile, voile: &[u8], cx: f32, cy: f32, r: f32, c: Rgb, a:
 
 /// Les étoiles qui scintillent, la nuit claire.
 fn etoiles(t: &mut Toile, voile: &[u8], c: &Cadre, sky: &Ciel, temps: f32) {
+    for (cx, cy, r, teinte, a, doux) in etoiles_disques(c, sky, temps) {
+        disque_ciel(t, voile, cx, cy, r, teinte, a, doux);
+    }
+}
+
+/// Un disque du ciel : centre, rayon, couleur, opacité, flou du bord (`disque_ciel`).
+type Disque = (f32, f32, f32, Rgb, f32, f32);
+
+/// Les disques des étoiles, dans l'ordre où `etoiles` les pose.
+fn etoiles_disques(c: &Cadre, sky: &Ciel, temps: f32) -> Vec<Disque> {
+    let mut v = Vec::new();
     if !sky.nuit || sky.orage {
-        return;
+        return v;
     }
     let room = c.to - c.from;
     for i in 0..(room * 1.4) as i64 {
-        let (u, v) = (c.from + h(i * 7 + 1) * room, h(i * 13 + 5) * 16.0);
+        let (u, vv) = (c.from + h(i * 7 + 1) * room, h(i * 13 + 5) * 16.0);
         let eclat = 0.55 + 0.45 * (temps * (0.15 + h(i * 3) * 0.3) + i as f32).sin();
         let grosse = h(i * 11 + 2) > 0.85;
         let teinte = if h(i + 9) > 0.6 { hex(0xfaf5dc) } else { hex(0xaab4dc) };
-        disque_ciel(t, voile, c.x(u), c.y(v), if grosse { 1.3 } else { 0.7 }, teinte, eclat, 0.3);
+        v.push((c.x(u), c.y(vv), if grosse { 1.3 } else { 0.7 }, teinte, eclat, 0.3));
         if grosse && eclat > 0.85 {
             for (dx, dy) in [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)] {
-                disque_ciel(t, voile, c.x(u) + dx, c.y(v) + dy, 0.6, teinte, 0.5, 0.3);
+                v.push((c.x(u) + dx, c.y(vv) + dy, 0.6, teinte, 0.5, 0.3));
             }
         }
     }
+    v
 }
 
 /// Les nuages qui passent derrière les monts, de droite à gauche, au pixel d'art net (user, 13-11 : « le ciel peut
 /// être mieux, comme les nuages » ; l'étalon du propre, les engrenages) : des bosses rondes sur un ventre plat, un
 /// liseré de lumière en haut de chaque bosse, l'ombre dans les jointures et sous le ventre, en aplats francs, sans
 /// flou ; plus vite, plus nombreux et plus sombres dans l'orage.
+/// Les quatre nuages, dans l'ordre de `nuages_places`.
+const NUAGES: [&[&str]; 4] = [&NUAGE_GRAND, &NUAGE_MOYEN, &NUAGE_LONG, &NUAGE_PETIT];
+
+/// Le coin haut-gauche de chaque nuage et son image (dans `NUAGES`), dans l'ordre où `nuages` les pose.
+fn nuages_places(c: &Cadre, sky: &Ciel, temps: f32) -> Vec<(i32, i32, usize)> {
+    let room = c.to - c.from;
+    let n = ((room / 22.0).ceil() as i64).max(1) + if sky.orage { 3 } else { 0 };
+    let vitesse = if sky.orage { 0.05 } else { 0.012 };
+    let tour = room + 34.0;
+    (0..n)
+        .map(|i| {
+            let depart = h(i * 41 + 3) * tour;
+            let u = c.to + 14.0 - (depart + temps * vitesse * (0.7 + 0.6 * h(i * 3))).rem_euclid(tour);
+            let k = match ((h(i * 11) * 6.0) as i64, sky.orage) {
+                (0 | 1, _) | (2 | 3, true) => 0,
+                (2 | 3, false) => 1,
+                (4, _) => 2,
+                _ => 3,
+            };
+            let (iw, ih) = (NUAGES[k][0].len() as i32, NUAGES[k].len() as i32);
+            (c.x(u).round() as i32 - iw / 2, c.y(3.6 + h(i * 7 + 1) * 4.2).round() as i32 - ih, k)
+        })
+        .collect()
+}
+
+/// Les teintes des nuages (le liseré, le corps, la jointure, l'ombre, le ventre) et leur opacité.
+fn nuages_teintes(sky: &Ciel) -> ([u32; 5], f32) {
+    let teintes: [u32; 5] = if sky.orage {
+        [0x7a7e8c, 0x5e6270, 0x50546a, 0x44485a, 0x34384a]
+    } else if sky.nuit {
+        [0x4a5680, 0x34406a, 0x2e3962, 0x283258, 0x1c2444]
+    } else if sky.soir {
+        [0xffe2cc, 0xf6c0aa, 0xdaa2a2, 0xb47e92, 0x8a5a7a]
+    } else {
+        [0xfbfdff, 0xe8eff8, 0xd0dcea, 0xb8c8dc, 0x9cb0c8]
+    };
+    (teintes, if sky.nuit { 0.75 } else { 1.0 })
+}
+
+/// Les quatre nuages en une image pour le GPU : une rangée de codes par ligne (1 à 5 : W, B, M, S, D ; 0 vide),
+/// l'une sous l'autre ; et pour chacun, sa première rangée, sa largeur, sa hauteur.
+#[allow(dead_code)]
+pub fn atlas_nuages() -> (usize, usize, Vec<u32>, [(i32, i32, i32); 4]) {
+    let w = NUAGES.iter().map(|n| n[0].len()).max().unwrap_or(1);
+    let h: usize = NUAGES.iter().map(|n| n.len()).sum();
+    let mut px = vec![0u32; w * h];
+    let mut places = [(0, 0, 0); 4];
+    let mut y0 = 0;
+    for (k, n) in NUAGES.iter().enumerate() {
+        places[k] = (y0 as i32, n[0].len() as i32, n.len() as i32);
+        for (j, ligne) in n.iter().enumerate() {
+            for (i, l) in ligne.bytes().enumerate() {
+                px[(y0 + j) * w + i] = match l {
+                    b'W' => 1,
+                    b'B' => 2,
+                    b'M' => 3,
+                    b'S' => 4,
+                    b'D' => 5,
+                    _ => 0,
+                };
+            }
+        }
+        y0 += n.len();
+    }
+    (w, h, px, places)
+}
+
 fn nuages(t: &mut Toile, voile: &[u8], c: &Cadre, sky: &Ciel, temps: f32) {
     let room = c.to - c.from;
     let n = ((room / 22.0).ceil() as i64).max(1) + if sky.orage { 3 } else { 0 };
@@ -1287,17 +1437,9 @@ fn nuages(t: &mut Toile, voile: &[u8], c: &Cadre, sky: &Ciel, temps: f32) {
         [0xfbfdff, 0xe8eff8, 0xd0dcea, 0xb8c8dc, 0x9cb0c8]
     };
     let a = if sky.nuit { 0.75 } else { 1.0 };
-    for i in 0..n {
-        let depart = h(i * 41 + 3) * tour;
-        let u = c.to + 14.0 - (depart + temps * vitesse * (0.7 + 0.6 * h(i * 3))).rem_euclid(tour);
-        let image: &[&str] = match ((h(i * 11) * 6.0) as i64, sky.orage) {
-            (0 | 1, _) | (2 | 3, true) => &NUAGE_GRAND,
-            (2 | 3, false) => &NUAGE_MOYEN,
-            (4, _) => &NUAGE_LONG,
-            _ => &NUAGE_PETIT,
-        };
-        let (iw, ih) = (image[0].len() as i32, image.len() as i32);
-        let (gauche, haut) = (c.x(u).round() as i32 - iw / 2, c.y(3.6 + h(i * 7 + 1) * 4.2).round() as i32 - ih);
+    let _ = (n, vitesse, tour);
+    for (gauche, haut, k) in nuages_places(c, sky, temps) {
+        let image = NUAGES[k];
         for (j, ligne) in image.iter().enumerate() {
             for (k, l) in ligne.bytes().enumerate() {
                 let teinte = match l {
@@ -1496,6 +1638,120 @@ fn cascades(t: &mut Toile, bois: &[u8], c: &Cadre, sky: &Ciel, plan: &Plan, se: 
             t.disque(c.x(place(fin) + large * 0.5), c.y(fin - 0.4), r * c.demi, sky.lit(hex(0xf4f9fc), 0.15), respire * a, 1.0);
         }
     }
+}
+
+/// Le ciel de la cour pour le GPU (§15.144, étape 5) : les disques des étoiles (centre, rayon, opacité ; couleur,
+/// flou), les nuages (coin, image de `atlas_nuages`), leurs teintes et leur opacité, posés sur la part de ciel de
+/// chaque pixel avec `paliers` paliers d'opacité.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CielGpu {
+    pub disques: Vec<[f32; 8]>,
+    pub nuages: Vec<[i32; 3]>,
+    pub teintes: [[f32; 3]; 5],
+    pub a: f32,
+    pub paliers: f32,
+}
+
+/// Une cascade pour le GPU : ce que `cascades` calcule avant ses boucles, ses couleurs à la lumière de l'heure, et le
+/// cadre de la cour à la résolution d'art.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CascadeGpu {
+    pub fx: f32,
+    pub pres: bool,
+    pub hiver: bool,
+    pub cote: bool,
+    pub crete: f32,
+    pub haut: f32,
+    pub fin: f32,
+    pub graine: i32,
+    pub large: f32,
+    pub vitesse: f32,
+    pub y_ent: i32,
+    pub y0: i32,
+    pub y1: i32,
+    pub tdemi: i32,
+    pub from: f32,
+    pub cw: f32,
+    pub demi: f32,
+    pub temps: f32,
+    pub roche: [[f32; 3]; 4],
+    pub neige: [f32; 3],
+    pub mouille: [f32; 3],
+    /// e4f2fa, bfe0f0, ffffff, d6f0fc, 6ab4e2, f8fdff, c8eafa, 8ccaee, à la lumière de l'heure
+    pub eau: [[f32; 3]; 8],
+    /// l'embrun au pied : centre, rayon, opacité ; sa couleur (rien l'hiver)
+    pub embrun: Option<([f32; 4], [f32; 3])>,
+}
+
+/// Les cascades de `plan` pour le GPU, dans l'ordre où `cascades` les peint.
+fn cascades_gpu(c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32) -> Vec<CascadeGpu> {
+    let hiver = se == Saison::Hiver;
+    let mut v = Vec::new();
+    for &(fx, pres) in plan.falls() {
+        let fx = fx as f32 + 0.5;
+        let crete = if pres { proche(fx) } else { haute(fx) };
+        let haut = crete + if pres { 1.6 } else { 0.9 };
+        let fin = if pres { 23.6 } else { proche(fx) };
+        if fin <= haut {
+            continue;
+        }
+        let graine = fx as i64 * 7 + if pres { 3 } else { 0 };
+        let loin = if pres { 0.08 } else { 0.3 };
+        let large = if pres { 1.1 } else { 0.5 };
+        let vitesse = if pres { 1.6 } else { 0.9 };
+        let (y_ent, y0, y1) = (((crete + 0.1) * c.demi) as i32, (haut * c.demi) as i32, (fin * c.demi) as i32);
+        let roche = [hex(0x34485a), hex(0x466070), hex(0x5c7888), hex(0x7894a2)].map(|k| sky.lit(k, 0.28));
+        let eau = [0xe4f2fa, 0xbfe0f0, 0xffffff, 0xd6f0fc, 0x6ab4e2, 0xf8fdff, 0xc8eafa, 0x8ccaee].map(|k| sky.lit(hex(k), loin));
+        let saut = 1.6;
+        let place = |vv: f32| {
+            let k = ((vv - haut) / saut).floor();
+            fx + ((h(k as i64 * 29 + graine) - 0.5) * 2.2).round() * 0.32
+        };
+        let embrun = (!hiver).then(|| {
+            let respire = 0.5 + 0.2 * (temps / 3.0).sin();
+            let (r, a) = if pres { (1.6, 0.45) } else { (0.8, 0.3) };
+            ([c.x(place(fin) + large * 0.5), c.y(fin - 0.4), r * c.demi, respire * a], sky.lit(hex(0xf4f9fc), 0.15))
+        });
+        v.push(CascadeGpu {
+            fx,
+            pres,
+            hiver,
+            cote: sky.cote >= 0.0,
+            crete,
+            haut,
+            fin,
+            graine: graine as i32,
+            large,
+            vitesse,
+            y_ent,
+            y0,
+            y1,
+            tdemi: (temps as i64 / 2) as i32,
+            from: c.from,
+            cw: c.cw,
+            demi: c.demi,
+            temps,
+            roche,
+            neige: sky.lit(hex(0xeef3f8), 0.28),
+            mouille: sky.lit(if pres { hex(0x1e2826) } else { hex(0x34404e) }, loin),
+            eau,
+            embrun,
+        });
+    }
+    v
+}
+
+/// Le rectangle des pixels non vides de `px` (`w` × `h`) : gauche, haut, droite, bas.
+fn emprise(px: &[u32], w: usize, h: usize) -> Option<(i32, i32, i32, i32)> {
+    let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+    for y in 0..h {
+        let ligne = &px[y * w..(y + 1) * w];
+        if let Some(a) = ligne.iter().position(|&p| p != 0) {
+            let z = ligne.iter().rposition(|&p| p != 0).unwrap_or(a);
+            (l, r, t, b) = (l.min(a), r.max(z + 1), t.min(y), y + 1);
+        }
+    }
+    (l < r).then_some((l as i32, t as i32, r as i32, b as i32))
 }
 
 // Vie du ciel de la cour : vol d'oiseaux en V le jour, silhouette rare d'un dragon (ou grand aigle) au-dessus des cimes,
@@ -2015,6 +2271,9 @@ pub struct RoueSortie {
     pub table: Vec<[f32; 4]>,
     pub version: u64,
     pub roue: Option<RoueGpu>,
+    /// le banc des shaders : la roue peinte au processeur sur un calque à part
+    pub reference: bool,
+    pub ref_px: Vec<u32>,
 }
 
 /// La roue du moulin et le canal de pierre de l'aqueduc : la jante, les rayons, les palettes, le moyeu ; le bief de
@@ -2086,105 +2345,115 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
         let couleurs = [l_1e1008, l_6a4228, l_9a6a38, l_3a2214, l_9aa0b0, l_c8ccd8, l_4a4e5c, l_4a2c16, l_7a4a24, l_a8743e, l_dff6ff, l_4fa8e6, l_8a5a2e, l_b07a40, l_b8844a, l_5a5e6a, l_f2f6fa];
         g.roue = Some(RoueGpu { xa, ya, w: largeur as i32, h: (yb - ya).max(0), cy, r, e, pas, tour, dir: dir_lum.signum(), hiver, demi: c.demi, couleurs });
     }
-    for y in if gpu.is_some() { yb..yb } else { ya..yb } {
-        let dv = (y as f32 + 0.5) / c.demi - cy;
-        for x in xa..xb {
-            let p = table[(y - ya) as usize * largeur + (x - xa) as usize];
-            let d = p.d;
-            if d > r + 2.2 {
-                continue;
-            }
-            let th = p.th;
-            let ang = th + tour;
-            let pres = |n: f32| {
-                let s = 2.0 * PI / n;
-                let a = ang.rem_euclid(s);
-                a.min(s - a) * d
-            };
-            let i = y as usize * t.w + x as usize;
-            let fond = unpack(t.px[i]);
-            let mut col = fond;
-            // un bord cerné, mêlé à ce qui est dessous (sur un calque, composé par-dessus : `meler`)
-            let mut cerne_a = None;
-            let eclaire = p.eclaire;
-            // une bande de bois ou de fer : son bord tourné vers le haut éclairé, l'autre dans l'ombre, d'un pixel
-            let bande = |d0: f32, d1: f32, base: Rgb, clair: Rgb, sombre: Rgb| {
-                let (bas, haut) = if dv < 0.0 { (d0, d1) } else { (d1, d0) };
-                if (d - haut).abs() < e {
-                    fois(clair, eclaire)
-                } else if (d - bas).abs() < e {
-                    fois(sombre, eclaire)
-                } else {
-                    fois(base, eclaire)
+    // le banc des shaders : la roue seule sur un calque à part, pour la comparer au shader
+    let reference = gpu.as_ref().is_some_and(|g| g.reference);
+    let mut ref_px = if reference { vec![0u32; t.w * t.h] } else { Vec::new() };
+    {
+        let pw = t.w;
+        let px: &mut [u32] = if reference { &mut ref_px[..] } else { &mut t.px[..] };
+        for y in if gpu.is_some() && !reference { yb..yb } else { ya..yb } {
+            let dv = (y as f32 + 0.5) / c.demi - cy;
+            for x in xa..xb {
+                let p = table[(y - ya) as usize * largeur + (x - xa) as usize];
+                let d = p.d;
+                if d > r + 2.2 {
+                    continue;
                 }
-            };
-            let cerne = l_1e1008;
-            let (r_int, r_god, r_jan, r_fer, r_pal) = (r - 2.7, r - 1.9, r - 0.1, r + 0.6, r + 0.95);
-            if d < 1.45 {
-                // le moyeu de fer et son collier de bois, six boulons, l'axe
-                col = if d > 1.45 - e {
-                    cerne
-                } else if d > 1.0 {
-                    bande(1.0, 1.45, l_6a4228, l_9a6a38, l_3a2214)
-                } else if d < 0.34 {
-                    l_9aa0b0
-                } else if (d - 0.68).abs() < 0.2 && pres(6.0) < 0.2 {
-                    l_c8ccd8
-                } else {
-                    fois(l_4a4e5c, eclaire)
+                let th = p.th;
+                let ang = th + tour;
+                let pres = |n: f32| {
+                    let s = 2.0 * PI / n;
+                    let a = ang.rem_euclid(s);
+                    a.min(s - a) * d
                 };
-            } else if d < r_int {
-                // huit rais, un liseré clair du côté du jour, cernés
-                let sr = 2.0 * PI / 8.0;
-                let a8 = ang.rem_euclid(sr);
-                let q = if a8 < sr * 0.5 { a8 } else { a8 - sr } * d;
-                if q.abs() < 0.42 {
-                    col = if q * dir_lum.signum() > 0.18 { fois(l_9a6a38, eclaire) } else if q * dir_lum.signum() < -0.18 { fois(l_4a2c16, eclaire) } else { fois(l_7a4a24, eclaire) };
-                } else if q.abs() < 0.42 + e {
-                    cerne_a = Some(0.8);
+                let i = y as usize * pw + x as usize;
+                let fond = unpack(px[i]);
+                let mut col = fond;
+                // un bord cerné, mêlé à ce qui est dessous (sur un calque, composé par-dessus : `meler`)
+                let mut cerne_a = None;
+                let eclaire = p.eclaire;
+                // une bande de bois ou de fer : son bord tourné vers le haut éclairé, l'autre dans l'ombre, d'un pixel
+                let bande = |d0: f32, d1: f32, base: Rgb, clair: Rgb, sombre: Rgb| {
+                    let (bas, haut) = if dv < 0.0 { (d0, d1) } else { (d1, d0) };
+                    if (d - haut).abs() < e {
+                        fois(clair, eclaire)
+                    } else if (d - bas).abs() < e {
+                        fois(sombre, eclaire)
+                    } else {
+                        fois(base, eclaire)
+                    }
+                };
+                let cerne = l_1e1008;
+                let (r_int, r_god, r_jan, r_fer, r_pal) = (r - 2.7, r - 1.9, r - 0.1, r + 0.6, r + 0.95);
+                if d < 1.45 {
+                    // le moyeu de fer et son collier de bois, six boulons, l'axe
+                    col = if d > 1.45 - e {
+                        cerne
+                    } else if d > 1.0 {
+                        bande(1.0, 1.45, l_6a4228, l_9a6a38, l_3a2214)
+                    } else if d < 0.34 {
+                        l_9aa0b0
+                    } else if (d - 0.68).abs() < 0.2 && pres(6.0) < 0.2 {
+                        l_c8ccd8
+                    } else {
+                        fois(l_4a4e5c, eclaire)
+                    };
+                } else if d < r_int {
+                    // huit rais, un liseré clair du côté du jour, cernés
+                    let sr = 2.0 * PI / 8.0;
+                    let a8 = ang.rem_euclid(sr);
+                    let q = if a8 < sr * 0.5 { a8 } else { a8 - sr } * d;
+                    if q.abs() < 0.42 {
+                        col = if q * dir_lum.signum() > 0.18 { fois(l_9a6a38, eclaire) } else if q * dir_lum.signum() < -0.18 { fois(l_4a2c16, eclaire) } else { fois(l_7a4a24, eclaire) };
+                    } else if q.abs() < 0.42 + e {
+                        cerne_a = Some(0.8);
+                    }
+                } else if d < r_god {
+                    // l'anneau intérieur, planches jointes
+                    col = if d < r_int + e { cerne } else { bande(r_int, r_god, l_7a4a24, l_a8743e, l_4a2c16) };
+                    if pres(12.0) < 0.12 {
+                        col = cerne;
+                    }
+                } else if d < r_jan {
+                    // les godets, entre les deux anneaux
+                    let penche = ang - (d - r_god) * 0.22;
+                    let ag = penche.rem_euclid(pas) * d;
+                    let creux = p.creux;
+                    col = fois(l_3a2214, eclaire);
+                    if !hiver && creux > 0.05 && ag > 0.4 && ag < 0.4 + creux * pas * d * 0.75 && d > r_jan - 0.4 - creux * 1.4 {
+                        col = if ag > 0.4 + creux * pas * d * 0.75 - e { l_dff6ff } else { l_4fa8e6 };
+                    }
+                    if ag < 0.4 {
+                        col = if ag < 0.4 - e { fois(l_8a5a2e, eclaire) } else { fois(l_b07a40, eclaire) };
+                    }
+                } else if d < r_fer {
+                    // la jante extérieure, ses joints décalés d'un demi-godet ; la neige sur le haut, l'hiver
+                    col = bande(r_jan, r_fer, l_8a5a2e, l_b8844a, l_4a2c16);
+                    if (ang + pas * 0.5).rem_euclid(pas) * d < 0.12 {
+                        col = cerne;
+                    }
+                } else if d < r_pal {
+                    // le cercle de fer, ses rivets
+                    col = if pres(16.0) < 0.2 { l_c8ccd8 } else { fois(l_5a5e6a, eclaire) };
+                    if hiver && dv < -r * 0.55 {
+                        col = l_f2f6fa;
+                    }
+                } else if pres(10.0) < 0.36 && d < r + 1.7 {
+                    // le bout des cloisons, qui dépasse
+                    col = if d > r + 1.7 - e { cerne } else { fois(l_6a4228, eclaire) };
+                } else if pres(10.0) < 0.36 + e && d < r + 1.7 {
+                    cerne_a = Some(0.7);
                 }
-            } else if d < r_god {
-                // l'anneau intérieur, planches jointes
-                col = if d < r_int + e { cerne } else { bande(r_int, r_god, l_7a4a24, l_a8743e, l_4a2c16) };
-                if pres(12.0) < 0.12 {
-                    col = cerne;
+                if let Some(a) = cerne_a {
+                    px[i] = meler(px[i], cerne, a);
+                } else if col != fond {
+                    px[i] = pack(col);
                 }
-            } else if d < r_jan {
-                // les godets, entre les deux anneaux
-                let penche = ang - (d - r_god) * 0.22;
-                let ag = penche.rem_euclid(pas) * d;
-                let creux = p.creux;
-                col = fois(l_3a2214, eclaire);
-                if !hiver && creux > 0.05 && ag > 0.4 && ag < 0.4 + creux * pas * d * 0.75 && d > r_jan - 0.4 - creux * 1.4 {
-                    col = if ag > 0.4 + creux * pas * d * 0.75 - e { l_dff6ff } else { l_4fa8e6 };
-                }
-                if ag < 0.4 {
-                    col = if ag < 0.4 - e { fois(l_8a5a2e, eclaire) } else { fois(l_b07a40, eclaire) };
-                }
-            } else if d < r_fer {
-                // la jante extérieure, ses joints décalés d'un demi-godet ; la neige sur le haut, l'hiver
-                col = bande(r_jan, r_fer, l_8a5a2e, l_b8844a, l_4a2c16);
-                if (ang + pas * 0.5).rem_euclid(pas) * d < 0.12 {
-                    col = cerne;
-                }
-            } else if d < r_pal {
-                // le cercle de fer, ses rivets
-                col = if pres(16.0) < 0.2 { l_c8ccd8 } else { fois(l_5a5e6a, eclaire) };
-                if hiver && dv < -r * 0.55 {
-                    col = l_f2f6fa;
-                }
-            } else if pres(10.0) < 0.36 && d < r + 1.7 {
-                // le bout des cloisons, qui dépasse
-                col = if d > r + 1.7 - e { cerne } else { fois(l_6a4228, eclaire) };
-            } else if pres(10.0) < 0.36 + e && d < r + 1.7 {
-                cerne_a = Some(0.7);
-            }
-            if let Some(a) = cerne_a {
-                t.px[i] = meler(t.px[i], cerne, a);
-            } else if col != fond {
-                t.px[i] = pack(col);
             }
         }
+    }
+    if let Some(g) = gpu.as_mut().filter(|_| reference) {
+        g.ref_px = ref_px;
     }
     // le bas de la roue dans l'étang
     let surface = 27.15;
