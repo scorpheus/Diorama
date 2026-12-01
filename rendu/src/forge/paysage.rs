@@ -157,6 +157,16 @@ impl Paysage {
         z
     }
 
+    /// Le balancement pris à l'horloge lisse, `frac` tic après l'horloge entière de l'image, et sa vitesse pour des tics
+    /// de `tic` secondes (§15.144, étape 7).
+    pub fn balance_lisse(&mut self, frac: f32, tic: f32) {
+        let b = &mut self.balance;
+        if b.rythme > 0.0 {
+            b.phase = (b.phase + frac / b.rythme).rem_euclid(std::f32::consts::TAU);
+            b.vitesse = 1.0 / (b.rythme * tic);
+        }
+    }
+
     /// La cour à la résolution d'art, telle que la dernière image l'a faite.
     pub fn art(&self) -> &[u32] {
         &self.buf
@@ -1601,6 +1611,9 @@ enum Partie {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ArbreGpu {
     pub phase: f32,
+    /// la phase avance de tant de radians par seconde (étape 7 : le GPU la fait suivre l'écran entre deux images)
+    pub vitesse: f32,
+    pub rythme: f32,
     pub vent: f32,
     pub ty: f32,
     pub r: f32,
@@ -1612,7 +1625,7 @@ pub struct ArbreGpu {
 fn arbre_gpu(c: &Cadre, sky: &Ciel, plan: &Plan, temps: f32) -> ArbreGpu {
     let r = plan.tree.1 as f32;
     let (vent, rythme) = if sky.orage { (1.4, 3.0) } else { (0.6, 7.0) };
-    ArbreGpu { phase: ((temps / rythme) as f64).rem_euclid(std::f64::consts::TAU) as f32, vent, ty: r + 0.5, r, cw: c.cw, demi: c.demi }
+    ArbreGpu { phase: ((temps / rythme) as f64).rem_euclid(std::f64::consts::TAU) as f32, vitesse: 0.0, rythme, vent, ty: r + 0.5, r, cw: c.cw, demi: c.demi }
 }
 
 fn arbre(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, partie: Partie) {

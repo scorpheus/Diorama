@@ -778,6 +778,11 @@ impl crate::scene::Scene for SceneForge {
                 if let Some(z) = self.paysage.composer(couper, w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
                     zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                 }
+                if couper {
+                    // le balancement à l'horloge lisse, que le GPU fait suivre l'écran (§15.144, étape 7)
+                    let frac = self.lisse.map_or(0.0, |l| (l - horloge as f64).clamp(0.0, 1.0)) as f32;
+                    self.paysage.balance_lisse(frac, TIC);
+                }
             }
             if !self.gpu || VERIFIER.load(Ordering::Relaxed) {
                 let _c = chrono(7);
