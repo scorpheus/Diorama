@@ -124,12 +124,31 @@ pub struct Paysage {
     roue: TableRoue,
     /// le pixel d'art, en pixels d'écran (0 : `GRAIN`)
     pub grain: usize,
+    /// où se pose `buf`, la cour à la résolution d'art, après la dernière image (la couche de Völund, §15.144)
+    pub place: Option<super::PlaceArt>,
 }
 
 impl Paysage {
     /// Peint la cour fine sous les cellules transparentes du rectangle `c` de `pixels` ; rend ce rectangle.
     #[allow(clippy::too_many_arguments)]
     pub fn peindre(&mut self, pixels: &mut [u32], pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
+        self.peindre_en(Some(pixels), pw, ph, c, w, plan, travail)
+    }
+
+    /// La cour en couche (§15.144) : faite à la résolution d'art dans `buf` (`art`), sans rien poser à l'écran.
+    #[allow(clippy::too_many_arguments)]
+    pub fn composer(&mut self, pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
+        self.peindre_en(None, pw, ph, c, w, plan, travail)
+    }
+
+    /// La cour à la résolution d'art, telle que la dernière image l'a faite.
+    pub fn art(&self) -> &[u32] {
+        &self.buf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn peindre_en(&mut self, pixels: Option<&mut [u32]>, pw: usize, ph: usize, c: Cadre, w: &Monde, plan: &Plan, travail: bool) -> Option<(i32, i32, i32, i32)> {
+        self.place = None;
         if c.w == 0 || c.h == 0 {
             return None;
         }
@@ -196,6 +215,11 @@ impl Paysage {
         // cour restent devant
         let (x0, y1) = (ecran.left.max(0) as usize, ecran.h.min(ph));
         let large = ecran.w.min(pw.saturating_sub(x0));
+        self.place = Some(super::PlaceArt { aw: c.w, ah: c.h, grain: n, dx: -(x0 as i32), gx: (0, c.w), zone: (x0 as i32, 0, (x0 + large) as i32, y1 as i32) });
+        let Some(pixels) = pixels else {
+            self.buf = buf;
+            return Some((ecran.left, 0, ecran.left + ecran.w as i32, ecran.h as i32));
+        };
         for y in 0..y1 {
             let source = &buf[(y / n) * c.w..(y / n + 1) * c.w];
             let ligne = &mut pixels[y * pw + x0..y * pw + x0 + large];

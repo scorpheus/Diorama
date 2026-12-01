@@ -33,6 +33,92 @@ pub mod trace;
 
 use atelier::{compose, Contexte, C, GROW, IMPACT, ROWS, SH, SW, YARD};
 use monde::{Accessoire, Activite, Monde, Perso, Recadrage};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Où se pose une couche faite à la résolution d'art (§15.144) : le pixel d'écran `(px, py)` de `zone` prend le pixel
+/// d'art `((px + dx) / grain, py / grain)` s'il tombe dans les colonnes `gx`, sur `aw` × `ah` pixels d'art.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaceArt {
+    pub aw: usize,
+    pub ah: usize,
+    pub grain: usize,
+    pub dx: i32,
+    pub gx: (usize, usize),
+    pub zone: (i32, i32, i32, i32),
+}
+
+/// Une rangée d'art `ay` agrandie au plus proche dans `ligne` (l'écran), sur les colonnes de la zone de `p`.
+fn etaler(ligne: &mut [u32], art: &[u32], p: &PlaceArt, ay: usize) {
+    let (x0, x1) = (p.zone.0.max(0) as usize, (p.zone.2.max(0) as usize).min(ligne.len()));
+    if ay >= p.ah || p.grain == 0 {
+        ligne[x0.min(x1)..x1].fill(0);
+        return;
+    }
+    let source = &art[ay * p.aw..(ay + 1) * p.aw];
+    let (ga, gb) = (p.gx.0, p.gx.1.min(p.aw));
+    let debut = (x0 as i32 + p.dx).max(0) as usize;
+    let (mut g, mut r) = (debut / p.grain, debut % p.grain);
+    for d in &mut ligne[x0.min(x1)..x1] {
+        *d = if g >= ga && g < gb { source[g] } else { 0 };
+        r += 1;
+        if r == p.grain {
+            r = 0;
+            g += 1;
+        }
+    }
+}
+
+/// L'image aplatie (§15.144) : chaque pixel de `pixels` prend sa cellule si elle est opaque, sinon ce que les couches
+/// d'art posent dessous (l'intérieur, la cour), puis les détails fins par-dessus. `w` × `h` pixels.
+fn aplatir_dans(pixels: &mut [u32], cellules: &[u32], w: usize, h: usize, couches: &[(&[u32], &PlaceArt)], details: &[(usize, u32)]) {
+    let mut ligne = vec![0u32; w];
+    for py in 0..h {
+        for (art, p) in couches {
+            if art.len() < p.aw * p.ah {
+                continue;
+            }
+            let (y0, y1) = (p.zone.1.max(0) as usize, p.zone.3.max(0) as usize);
+            if py >= y0 && py < y1 && (py == y0 || py % p.grain.max(1) == 0) {
+                etaler(&mut ligne, art, p, py / p.grain.max(1));
+            } else if py == y1 && y1 > y0 {
+                let (x0, x1) = (p.zone.0.max(0) as usize, (p.zone.2.max(0) as usize).min(w));
+                ligne[x0.min(x1)..x1].fill(0);
+            }
+        }
+        let (source, sortie) = (&cellules[py * w..(py + 1) * w], &mut pixels[py * w..(py + 1) * w]);
+        for ((o, &c), &a) in sortie.iter_mut().zip(source).zip(&ligne) {
+            *o = if c >> 24 != 0 { c } else { a };
+        }
+    }
+    for &(i, c) in details {
+        if let Some(d) = pixels.get_mut(i) {
+            *d = c;
+        }
+    }
+}
+
+/// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
+pub const COUCHES: [&str; 8] = ["forge:image", "forge:cellules", "forge:interieur", "forge:cour", "forge:belvedere", "forge:sprites", "forge:lumiere", "forge:aplatir"];
+/// Le temps passé dans chaque couche depuis le lancement, en ns : Völund le montre dans `ctl compteurs`.
+pub static TEMPS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+struct Chrono(usize, std::time::Instant);
+
+impl Drop for Chrono {
+    fn drop(&mut self) {
+        TEMPS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
+fn chrono(couche: usize) -> Chrono {
+    Chrono(couche, std::time::Instant::now())
+}
+
+/// Le temps passé dans chaque couche, en µs.
+#[allow(dead_code)]
+pub fn temps() -> impl Iterator<Item = (&'static str, u64)> {
+    COUCHES.iter().zip(&TEMPS).map(|(n, t)| (*n, t.load(Ordering::Relaxed) / 1000))
+}
 
 /// D'elle au plus proche de ses invités, en pixels de forge : sa demi-largeur, robes comprises,
 /// et celle d'un loup.
@@ -379,6 +465,13 @@ pub struct SceneForge {
     /// le tic du dernier coup de marteau : un état du cerveau qui le redonne ne frappe pas deux fois
     frappe: i64,
     pub images: u64,
+    /// les cellules seules, jamais repeintes par un fond ni un sprite (§15.144) : seules celles qui changent se
+    /// repeignent, et l'image s'aplatit de là
+    cellules: Vec<u32>,
+    /// la dernière image a été faite en couches (hors Galadriel et Route du Rhum)
+    en_couches: bool,
+    /// ce que les sprites et la lumière ont peint à la dernière image : effacé à celle-ci
+    dessus_avant: Option<(i32, i32, i32, i32)>,
 }
 
 impl SceneForge {
@@ -388,7 +481,21 @@ impl SceneForge {
     }
 
     pub fn new() -> Self {
-        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0 }
+        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None }
+    }
+
+    /// L'image de la dernière composition, dans `pixels` (`w` × `h`) : les cellules, l'intérieur et la cour agrandis au
+    /// plus proche sous les transparentes, les détails fins de la pièce par-dessus.
+    pub fn aplatir(&self, pixels: &mut [u32], w: usize, h: usize) {
+        let mut couches: Vec<(&[u32], &PlaceArt)> = Vec::new();
+        if let Some(p) = &self.interieur.place {
+            couches.push((&self.interieur.art, p));
+        }
+        if let Some(p) = &self.paysage.place {
+            couches.push((self.paysage.art(), p));
+        }
+        let details: &[(usize, u32)] = if self.interieur.place.is_some() { &self.interieur.details } else { &[] };
+        aplatir_dans(pixels, &self.cellules, w, h, &couches, details);
     }
 
     pub fn recevoir(&mut self, etat: Etat) {
@@ -456,7 +563,10 @@ impl crate::scene::Scene for SceneForge {
         } else {
             monde.clone()
         };
-        let (cells, mut acteurs, coup) = self.forge.image(etat.recadrage, etat.activite, tick, &cellulaire, etat.lit, etat.extra, pet);
+        let (cells, mut acteurs, coup) = {
+            let _c = chrono(0);
+            self.forge.image(etat.recadrage, etat.activite, tick, &cellulaire, etat.lit, etat.extra, pet)
+        };
         let gala = gala && pet;
         let coup = coup.filter(|_| !gala);
         let (x0, x1) = crop(etat.recadrage);
@@ -471,45 +581,94 @@ impl crate::scene::Scene for SceneForge {
         // un autre recadrage, une autre largeur : tout à repeindre
         let neuve = neuve || self.avant.len() != cells.len();
         let (w, h) = (image.w as usize, image.h as usize);
-        let mut cible = cellules::Cible { pixels: image.pixels, w, h };
-        let mut zone = cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch);
+        let cadre_rhum = cadre_baie(&monde, x0, cols, cw, ch, h);
+        // en couches (§15.144) : les cellules dans leur tampon, l'intérieur et la cour à la résolution d'art, puis
+        // l'image aplatie ; chez Galadriel et sur la Route du Rhum, l'image d'un seul tenant d'avant
+        let couches = !gala && cadre_rhum.is_none() && image.pixels.len() >= w * h;
         let mut cells = cells;
-        // l'intérieur fin, au pixel d'art `2×2`, sous les cellules transparentes de `0..YARD`
-        if self.forge.ctx.interieur_fin {
-            if let (Some(pose), Some(grille)) = (&self.forge.pose, &self.forge.grille_lumiere) {
-                if let Some(z) = self.interieur.peindre(image.pixels, w, h, x0, cols, cw, ch, &monde, etat.activite, pose, tick, grille) {
-                    zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
-                }
-                let fin_int = (YARD - x0).clamp(0, cols as i32) as usize;
-                for rangee in cells.chunks_mut(cols * 3) {
-                    for cell in rangee.chunks_mut(3).take(fin_int) {
-                        cell[0] = u32::MAX;
+        let mut zone;
+        if couches {
+            let neuve = neuve || !self.en_couches || self.avant.len() != cells.len() || self.cellules.len() != w * h;
+            if self.cellules.len() != w * h {
+                self.cellules = vec![0; w * h];
+            }
+            zone = {
+                let _c = chrono(1);
+                let mut cible = cellules::Cible { pixels: &mut self.cellules, w, h };
+                cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch)
+            };
+            // ce que les sprites ont couvert à la dernière image redevient ce que disent les couches
+            if let Some(z) = self.dessus_avant.take() {
+                zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
+            }
+            self.interieur.place = None;
+            if self.forge.ctx.interieur_fin {
+                if let (Some(pose), Some(grille)) = (&self.forge.pose, &self.forge.grille_lumiere) {
+                    let _c = chrono(2);
+                    if let Some(z) = self.interieur.composer(w, h, x0, cols, cw, ch, &monde, etat.activite, pose, tick, grille) {
+                        zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                     }
                 }
             }
-        }
-        // la Route du Rhum : la baie, au vrai pixel, sous les cellules que la cour laisse
-        // transparentes ; elle bouge à chaque image, ces cellules se repeignent donc toujours
-        if let Some(cadre) = cadre_baie(&monde, x0, cols, cw, ch, h) {
-            if let Some(z) = self.baie.peindre(image.pixels, w, h, cadre, &monde) {
-                zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
-            }
-            let debut = ((if gala { belvedere::FIN } else { YARD }) - x0).max(0) as usize;
-            for rangee in cells.chunks_mut(cols * 3) {
-                for cell in rangee.chunks_mut(3).skip(debut) {
-                    cell[0] = u32::MAX;
+            self.paysage.place = None;
+            if let Some(cadre) = cadre_cour(x0, cols, cw, ch, h).filter(|_| self.forge.cour.fin) {
+                let _c = chrono(3);
+                let plan = self.forge.cour.layout(YARD, cadre.to as i32).clone();
+                if let Some(z) = self.paysage.composer(w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
+                    zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                 }
             }
-        } else if let Some(cadre) = cadre_cour(x0, cols, cw, ch, h).filter(|_| self.forge.cour.fin) {
-            // la cour fine, au vrai pixel, de même sous les cellules transparentes ; elle bouge à chaque image
-            let plan = self.forge.cour.layout(YARD, cadre.to as i32).clone();
-            if let Some(z) = self.paysage.peindre(image.pixels, w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
-                zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
+            let _c = chrono(7);
+            self.aplatir(image.pixels, w, h);
+        } else {
+            let neuve = neuve || self.en_couches;
+            self.cellules = Vec::new();
+            self.dessus_avant = None;
+            let mut cible = cellules::Cible { pixels: image.pixels, w, h };
+            zone = {
+                let _c = chrono(1);
+                cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch)
+            };
+            // l'intérieur fin, au pixel d'art `2×2`, sous les cellules transparentes de `0..YARD`
+            if self.forge.ctx.interieur_fin {
+                if let (Some(pose), Some(grille)) = (&self.forge.pose, &self.forge.grille_lumiere) {
+                    let _c = chrono(2);
+                    if let Some(z) = self.interieur.peindre(image.pixels, w, h, x0, cols, cw, ch, &monde, etat.activite, pose, tick, grille) {
+                        zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
+                    }
+                    let fin_int = (YARD - x0).clamp(0, cols as i32) as usize;
+                    for rangee in cells.chunks_mut(cols * 3) {
+                        for cell in rangee.chunks_mut(3).take(fin_int) {
+                            cell[0] = u32::MAX;
+                        }
+                    }
+                }
             }
-            let debut = ((if gala { belvedere::FIN } else { YARD }) - x0).max(0) as usize;
-            for rangee in cells.chunks_mut(cols * 3) {
-                for cell in rangee.chunks_mut(3).skip(debut) {
-                    cell[0] = u32::MAX;
+            // la Route du Rhum : la baie, au vrai pixel, sous les cellules que la cour laisse
+            // transparentes ; elle bouge à chaque image, ces cellules se repeignent donc toujours
+            if let Some(cadre) = cadre_rhum {
+                let _c = chrono(4);
+                if let Some(z) = self.baie.peindre(image.pixels, w, h, cadre, &monde) {
+                    zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
+                }
+                let debut = ((if gala { belvedere::FIN } else { YARD }) - x0).max(0) as usize;
+                for rangee in cells.chunks_mut(cols * 3) {
+                    for cell in rangee.chunks_mut(3).skip(debut) {
+                        cell[0] = u32::MAX;
+                    }
+                }
+            } else if let Some(cadre) = cadre_cour(x0, cols, cw, ch, h).filter(|_| self.forge.cour.fin) {
+                // la cour fine, au vrai pixel, de même sous les cellules transparentes ; elle bouge à chaque image
+                let plan = self.forge.cour.layout(YARD, cadre.to as i32).clone();
+                let _c = chrono(3);
+                if let Some(z) = self.paysage.peindre(image.pixels, w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
+                    zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
+                }
+                let debut = ((if gala { belvedere::FIN } else { YARD }) - x0).max(0) as usize;
+                for rangee in cells.chunks_mut(cols * 3) {
+                    for cell in rangee.chunks_mut(3).skip(debut) {
+                        cell[0] = u32::MAX;
+                    }
                 }
             }
         }
@@ -527,6 +686,7 @@ impl crate::scene::Scene for SceneForge {
         if gala {
             let elle = acteurs.first().filter(|a| a.perso == Perso::Galadriel).map(|a| a.x);
             let vue = belvedere::Vue { monde: &monde, activite: etat.activite, tick, x0, cols: cols as i32, cw, ch, elle, vision: self.vision.as_ref(), dragon: Some(&self.dragon) };
+            let _c = chrono(4);
             let (z, dehors) = self.belvedere.peindre(image.pixels, w, h, &vue, neuve);
             if let Some(z) = z {
                 zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
@@ -551,6 +711,7 @@ impl crate::scene::Scene for SceneForge {
             }
         }
         // les jauges au sol, sous lui quand il passe dessus
+        let sprites = chrono(5);
         let mut peints: Vec<_> = jauges::peindre(image.pixels, w, h, cw, ch, &monde).into_iter().collect();
         // le cadeau des agents, dans l'herbe
         for (c, e) in &self.forge.cadeaux {
@@ -585,8 +746,10 @@ impl crate::scene::Scene for SceneForge {
             }
             peints.extend(dehors);
         }
+        drop(sprites);
         // la lumière dans l'air, par-dessus tout ce qui est peint dans la pièce
         if !gala {
+            let _c = chrono(6);
             if let Some(jour) = self.forge.jour {
                 peints.extend(lumiere::rai(image.pixels, w, h, jour, monde.heure_ciel(), monde.clock, x0, cw, ch, (YARD - x0) * cw));
             }
@@ -594,6 +757,11 @@ impl crate::scene::Scene for SceneForge {
         }
         for (l, t, r, b) in peints {
             zone = Some(zone.map_or((l, t, r, b), |z| (z.0.min(l), z.1.min(t), z.2.max(r), z.3.max(b))));
+            if couches {
+                // l'image se refait des couches à chaque fois : rien à repeindre dessous, seulement à effacer
+                self.dessus_avant = Some(self.dessus_avant.map_or((l, t, r, b), |z| (z.0.min(l), z.1.min(t), z.2.max(r), z.3.max(b))));
+                continue;
+            }
             // sous lui et sous la gerbe, les cellules ne sont plus ce que `cells` en dit : à
             // l'image suivante elles se repeignent, qu'il soit resté ou parti
             let rows = (cells.len() / 3 / cols.max(1)) as i32;
@@ -614,6 +782,7 @@ impl crate::scene::Scene for SceneForge {
             }
         }
         self.avant = cells;
+        self.en_couches = couches;
         self.images += 1;
         zone.map(|(left, top, right, bottom)| windows::Win32::Foundation::RECT { left, top, right, bottom })
     }

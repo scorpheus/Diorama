@@ -196,9 +196,17 @@ pub struct Interieur {
     cle: Option<CleStatique>,
     statique: Vec<Mat>,
     tampon: Vec<Mat>,
+    /// la pièce projetée et éclairée, à la résolution d'art (`aw` × `ah`, les grains `ax_min..ax_max` de chaque
+    /// rangée) : la couche que Völund pose sur le GPU (§15.144)
+    pub art: Vec<u32>,
+    /// où se pose `art` à l'écran, après la dernière image
+    pub place: Option<super::PlaceArt>,
+    /// les détails fins `1×1` de la dernière image composée, posés par-dessus tout le reste : (indice du pixel, couleur)
+    pub details: Vec<(usize, u32)>,
 }
 
 impl Interieur {
+    /// Peint la pièce dans `pixels`, sous les cellules transparentes, et ses détails fins par-dessus.
     #[allow(clippy::too_many_arguments)]
     pub fn peindre(
         &mut self,
@@ -215,6 +223,46 @@ impl Interieur {
         tick: i64,
         grille: &GrilleLumiere,
     ) -> Option<(i32, i32, i32, i32)> {
+        self.peindre_en(pixels, false, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille)
+    }
+
+    /// La pièce en couche (§15.144) : projetée dans `art`, ses détails fins dans `details`, sans rien poser à l'écran.
+    #[allow(clippy::too_many_arguments)]
+    pub fn composer(
+        &mut self,
+        w: usize,
+        h: usize,
+        x0: i32,
+        cols: usize,
+        cw: i32,
+        ch: i32,
+        monde: &Monde,
+        activite: Activite,
+        pose: &Pose,
+        tick: i64,
+        grille: &GrilleLumiere,
+    ) -> Option<(i32, i32, i32, i32)> {
+        self.peindre_en(&mut [], true, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn peindre_en(
+        &mut self,
+        pixels: &mut [u32],
+        couche: bool,
+        w: usize,
+        h: usize,
+        x0: i32,
+        cols: usize,
+        cw: i32,
+        ch: i32,
+        monde: &Monde,
+        activite: Activite,
+        pose: &Pose,
+        tick: i64,
+        grille: &GrilleLumiere,
+    ) -> Option<(i32, i32, i32, i32)> {
+        self.place = None;
         let debut_col = (0 - x0).max(0);
         let fin_col = (YARD - x0).min(cols as i32);
         if debut_col >= fin_col || cw <= 0 || ch <= 0 {
@@ -275,6 +323,9 @@ impl Interieur {
         let mut bords = vec![([0.0f32; 3], [0.0f32; 3]); 3 * n];
         let mut vus = vec![0usize; 3 * n];
         let mut couls = vec![0u32; n];
+        if self.art.len() != (aw * ah) as usize {
+            self.art = vec![0; (aw * ah) as usize];
+        }
         for ay in 0..ah as usize {
             let v = ((ay as f32 + 0.5) * GRAIN as f32) / demi;
             let (y0, ty) = GrilleLumiere::poids_v(v);
@@ -305,6 +356,10 @@ impl Interieur {
                 let b = (mat.rgb[2] as f32 * k[2]).clamp(0.0, 255.0) as u32;
                 couls[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
             }
+            self.art[row_mat + ax_min..row_mat + ax_max].copy_from_slice(&couls);
+            if couche {
+                continue;
+            }
             // la rangée de grains posée d'un balayage par rangée de pixels : le pixel `px` prend la couleur du grain
             // `(px + dec_x) / GRAIN`, comme quand chaque grain posait ses `GRAIN × GRAIN` pixels
             for sy in sy_a..sy_b {
@@ -323,7 +378,14 @@ impl Interieur {
         }
 
         // Détails fins `1×1` (mèches des chandelles, éclats d'étoiles et reflets spéculaires)
-        peindre_details_fins_1x1(pixels, w, rh, sx0, sx1, dec_x, cw as f32, demi, monde, pose);
+        if couche {
+            self.details.clear();
+            let details = &mut self.details;
+            peindre_details_fins_1x1(&mut |i, c| details.push((i, c)), w, rh, sx0, sx1, dec_x, cw as f32, demi, monde, pose);
+        } else {
+            peindre_details_fins_1x1(&mut |i, c| pixels[i] = c, w, rh, sx0, sx1, dec_x, cw as f32, demi, monde, pose);
+        }
+        self.place = Some(super::PlaceArt { aw: aw as usize, ah: ah as usize, grain: GRAIN, dx: dec_x, gx: (ax_min, ax_max), zone: (sx0 as i32, 0, sx1 as i32, rh as i32) });
 
         Some((sx0 as i32, 0, sx1 as i32, rh as i32))
     }
@@ -2174,7 +2236,7 @@ fn peindre_chandelles_poudlard(c: &mut Canevas, clock: i64) {
 /// et éclat fin sur *Andúril* ou l'astrolabe.
 #[allow(clippy::too_many_arguments)]
 fn peindre_details_fins_1x1(
-    pixels: &mut [u32],
+    poser: &mut dyn FnMut(usize, u32),
     w: usize,
     rh: usize,
     sx0: usize,
@@ -2189,7 +2251,7 @@ fn peindre_details_fins_1x1(
         let px = (u * cw).round() as i32 - dec_x;
         let py = (v * demi).round() as i32;
         if px >= sx0 as i32 && px < sx1 as i32 && py >= 0 && (py as usize) < rh {
-            pixels[py as usize * w + px as usize] = 0xFF00_0000 | hex;
+            poser(py as usize * w + px as usize, 0xFF00_0000 | hex);
         }
     };
 
