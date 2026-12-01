@@ -203,6 +203,12 @@ pub struct Interieur {
     pub place: Option<super::PlaceArt>,
     /// les détails fins `1×1` de la dernière image composée, posés par-dessus tout le reste : (indice du pixel, couleur)
     pub details: Vec<(usize, u32)>,
+    /// pour le GPU (§15.144, étape 3) : les matériaux à la résolution d'art (0xMMRRGGBB, `MM` le mode d'éclairage), et
+    /// les trois grilles de lumière (mur, sol, plein, `YARD` × `SH` chacune) ; la projection se fait dans le shader
+    pub mat: Vec<u32>,
+    pub grilles: Vec<[f32; 4]>,
+    /// la dernière image a donné `mat` et `grilles`, et `art` seulement si `projeter`
+    pub pour_gpu: bool,
 }
 
 impl Interieur {
@@ -223,13 +229,17 @@ impl Interieur {
         tick: i64,
         grille: &GrilleLumiere,
     ) -> Option<(i32, i32, i32, i32)> {
-        self.peindre_en(pixels, false, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille)
+        self.pour_gpu = false;
+        self.peindre_en(pixels, 0, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille)
     }
 
-    /// La pièce en couche (§15.144) : projetée dans `art`, ses détails fins dans `details`, sans rien poser à l'écran.
+    /// La pièce en couche (§15.144) : projetée dans `art` (si `projeter`), ses détails fins dans `details`, sans rien
+    /// poser à l'écran ; avec `gpu`, ses matériaux et ses grilles de lumière aussi, pour le shader.
     #[allow(clippy::too_many_arguments)]
     pub fn composer(
         &mut self,
+        gpu: bool,
+        projeter: bool,
         w: usize,
         h: usize,
         x0: i32,
@@ -242,14 +252,23 @@ impl Interieur {
         tick: i64,
         grille: &GrilleLumiere,
     ) -> Option<(i32, i32, i32, i32)> {
-        self.peindre_en(&mut [], true, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille)
+        self.pour_gpu = gpu;
+        let z = self.peindre_en(&mut [], if projeter { 1 } else { 2 }, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille);
+        if gpu {
+            self.grilles.clear();
+            for carte in [&grille.mur, &grille.sol, &grille.plein] {
+                self.grilles.extend(carte.iter().map(|c| [c[0], c[1], c[2], 0.0]));
+            }
+        }
+        z
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `mode` : 0 peint dans `pixels`, 1 projette dans `art` seulement, 2 ne projette pas (le GPU le fera).
     fn peindre_en(
         &mut self,
         pixels: &mut [u32],
-        couche: bool,
+        mode: u8,
         w: usize,
         h: usize,
         x0: i32,
@@ -326,7 +345,21 @@ impl Interieur {
         if self.art.len() != (aw * ah) as usize {
             self.art = vec![0; (aw * ah) as usize];
         }
-        for ay in 0..ah as usize {
+        let couche = mode != 0;
+        if self.pour_gpu {
+            // les matériaux de la pièce, leur mode dans l'octet haut
+            if self.mat.len() != (aw * ah) as usize {
+                self.mat = vec![0; (aw * ah) as usize];
+            }
+            for ay in 0..ah as usize {
+                let rang = ay * aw as usize;
+                for ax in ax_min..ax_max {
+                    let m = self.tampon[rang + ax];
+                    self.mat[rang + ax] = (m.mode as u32) << 24 | (m.rgb[0] as u32) << 16 | (m.rgb[1] as u32) << 8 | m.rgb[2] as u32;
+                }
+            }
+        }
+        for ay in 0..if mode == 2 { 0 } else { ah as usize } {
             let v = ((ay as f32 + 0.5) * GRAIN as f32) / demi;
             let (y0, ty) = GrilleLumiere::poids_v(v);
             let sy_a = ay * GRAIN;

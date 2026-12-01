@@ -33,7 +33,11 @@ pub mod trace;
 
 use atelier::{compose, Contexte, C, GROW, IMPACT, ROWS, SH, SW, YARD};
 use monde::{Accessoire, Activite, Monde, Perso, Recadrage};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Faites sur le GPU, les couches gardent aussi l'image aplatie du processeur, pour la comparer à la relecture du GPU
+/// (`ctl gpu scenes`, §15.144).
+pub static VERIFIER: AtomicBool = AtomicBool::new(false);
 
 /// Où se pose une couche faite à la résolution d'art (§15.144) : le pixel d'écran `(px, py)` de `zone` prend le pixel
 /// d'art `((px + dx) / grain, py / grain)` s'il tombe dans les colonnes `gx`, sur `aw` × `ah` pixels d'art.
@@ -68,32 +72,50 @@ fn etaler(ligne: &mut [u32], art: &[u32], p: &PlaceArt, ay: usize) {
     }
 }
 
-/// L'image aplatie (§15.144) : chaque pixel de `pixels` prend sa cellule si elle est opaque, sinon ce que les couches
-/// d'art posent dessous (l'intérieur, la cour), puis les détails fins par-dessus. `w` × `h` pixels.
-fn aplatir_dans(pixels: &mut [u32], cellules: &[u32], w: usize, h: usize, couches: &[(&[u32], &PlaceArt)], details: &[(usize, u32)]) {
+/// L'image aplatie (§15.144) dans la zone `(x0, y0, x1, y1)` de `pixels` : chaque pixel prend sa cellule si elle est
+/// opaque, sinon ce que les couches d'art posent dessous (l'intérieur, la cour), puis les détails fins par-dessus.
+/// `w` × `h` pixels.
+fn aplatir_dans(pixels: &mut [u32], cellules: &[u32], w: usize, h: usize, couches: &[(&[u32], &PlaceArt)], details: &[(usize, u32)], zone: (usize, usize, usize, usize)) {
+    let (zx0, zy0, zx1, zy1) = (zone.0.min(w), zone.1.min(h), zone.2.min(w), zone.3.min(h));
+    if zx0 >= zx1 || zy0 >= zy1 {
+        return;
+    }
     let mut ligne = vec![0u32; w];
-    for py in 0..h {
+    for py in zy0..zy1 {
         for (art, p) in couches {
             if art.len() < p.aw * p.ah {
                 continue;
             }
             let (y0, y1) = (p.zone.1.max(0) as usize, p.zone.3.max(0) as usize);
-            if py >= y0 && py < y1 && (py == y0 || py % p.grain.max(1) == 0) {
-                etaler(&mut ligne, art, p, py / p.grain.max(1));
-            } else if py == y1 && y1 > y0 {
+            if py >= y0 && py < y1 {
+                if py == y0 || py == zy0 || py % p.grain.max(1) == 0 {
+                    etaler(&mut ligne, art, p, py / p.grain.max(1));
+                }
+            } else if py == y1 || py == zy0 {
                 let (x0, x1) = (p.zone.0.max(0) as usize, (p.zone.2.max(0) as usize).min(w));
                 ligne[x0.min(x1)..x1].fill(0);
             }
         }
-        let (source, sortie) = (&cellules[py * w..(py + 1) * w], &mut pixels[py * w..(py + 1) * w]);
-        for ((o, &c), &a) in sortie.iter_mut().zip(source).zip(&ligne) {
+        let (source, sortie) = (&cellules[py * w + zx0..py * w + zx1], &mut pixels[py * w + zx0..py * w + zx1]);
+        for ((o, &c), &a) in sortie.iter_mut().zip(source).zip(&ligne[zx0..zx1]) {
             *o = if c >> 24 != 0 { c } else { a };
         }
     }
     for &(i, c) in details {
-        if let Some(d) = pixels.get_mut(i) {
-            *d = c;
+        let (x, y) = (i % w.max(1), i / w.max(1));
+        if x >= zx0 && x < zx1 && y >= zy0 && y < zy1 {
+            if let Some(d) = pixels.get_mut(i) {
+                *d = c;
+            }
         }
+    }
+}
+
+/// Efface la zone `(l, t, r, b)` de `px` (`w` × `h`).
+fn effacer(px: &mut [u32], w: usize, h: usize, (l, t, r, b): (i32, i32, i32, i32)) {
+    let (x0, x1) = (l.clamp(0, w as i32) as usize, r.clamp(0, w as i32) as usize);
+    for y in t.clamp(0, h as i32) as usize..b.clamp(0, h as i32) as usize {
+        px[y * w + x0..y * w + x1.max(x0)].fill(0);
     }
 }
 
@@ -141,7 +163,31 @@ pub struct Couches<'a> {
     pub cellules_zones: &'a [(i32, i32, i32, i32)],
     pub interieur: Option<(&'a [u32], PlaceArt)>,
     pub cour: Option<(&'a [u32], PlaceArt)>,
-    pub dessus: &'a [(i32, i32, i32, i32)],
+    /// l'intérieur pour le shader (étape 3), à la place de `interieur`
+    pub interieur_gpu: Option<InterieurGpu<'a>>,
+    /// les sprites et les détails fins, posés par-dessus (prémultipliés, transparents ailleurs), et ce qui en a changé
+    pub sur: &'a [u32],
+    pub sur_sales: &'a [(i32, i32, i32, i32)],
+    /// la gerbe d'étincelles, ajoutée, et ce qui en a changé
+    pub ajout: &'a [u32],
+    pub ajout_sales: &'a [(i32, i32, i32, i32)],
+    /// la lumière dans l'air, que le GPU ajoute
+    pub lumiere: &'a lumiere::LumiereGpu,
+}
+
+/// L'intérieur que le GPU projette (§15.144, étape 3) : ses matériaux à la résolution d'art (0xMMRRGGBB, `MM` le mode
+/// d'éclairage : mur, sol, plein, lueur), ses trois grilles de lumière (`YARD` × `SH` chacune, l'une sous l'autre), et
+/// de quoi refaire les poids de la projection (`interieur.rs`, `peindre_en`).
+#[allow(dead_code)]
+pub struct InterieurGpu<'a> {
+    pub mat: &'a [u32],
+    pub grilles: &'a [[f32; 4]],
+    pub place: PlaceArt,
+    pub grain: f32,
+    pub cw: f32,
+    pub demi: f32,
+    pub yard: i32,
+    pub sh: i32,
 }
 
 /// Les couches de la forge, chronométrées (§15.144, étape 0), dans l'ordre de `TEMPS`.
@@ -521,8 +567,21 @@ pub struct SceneForge {
     dessus_avant: Option<(i32, i32, i32, i32)>,
     /// les cellules repeintes à la dernière image
     cellules_zones: Vec<(i32, i32, i32, i32)>,
-    /// les rectangles du dessus de la dernière image : sprites, lumière, et chaque détail fin de la pièce
-    dessus: Vec<(i32, i32, i32, i32)>,
+    /// les couches se font pour le GPU (§15.144, étapes 4 et 6) : les sprites sur leur calque, la gerbe sur le sien, la
+    /// lumière en paramètres ; l'image aplatie ne se fait plus (sauf `VERIFIER`)
+    pub gpu: bool,
+    /// le calque des sprites, ses rectangles de la dernière image, et ce qui en a changé à celle-ci
+    sur: Vec<u32>,
+    sur_rects: Vec<(i32, i32, i32, i32)>,
+    sur_sales: Vec<(i32, i32, i32, i32)>,
+    /// de même, la gerbe
+    ajout: Vec<u32>,
+    ajout_rects: Vec<(i32, i32, i32, i32)>,
+    ajout_sales: Vec<(i32, i32, i32, i32)>,
+    lumiere_gpu: lumiere::LumiereGpu,
+    /// la taille des cellules de la dernière image
+    cw: i32,
+    ch: i32,
 }
 
 impl SceneForge {
@@ -532,27 +591,46 @@ impl SceneForge {
     }
 
     pub fn new() -> Self {
-        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), dessus: Vec::new() }
+        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), gpu: false, sur: Vec::new(), sur_rects: Vec::new(), sur_sales: Vec::new(), ajout: Vec::new(), ajout_rects: Vec::new(), ajout_sales: Vec::new(), lumiere_gpu: Default::default(), cw: 0, ch: 0 }
     }
 
     /// Les couches de la dernière image, si elle a été faite en couches (hors Galadriel et Route du Rhum).
     #[allow(dead_code)]
     pub fn couches(&self) -> Option<Couches<'_>> {
-        if !self.en_couches {
+        if !self.en_couches || !self.gpu {
             return None;
         }
         Some(Couches {
             cellules: &self.cellules,
             cellules_zones: &self.cellules_zones,
-            interieur: self.interieur.place.map(|p| (&self.interieur.art[..], p)),
+            interieur: self.interieur.place.filter(|_| !self.interieur.pour_gpu).map(|p| (&self.interieur.art[..], p)),
+            interieur_gpu: self.interieur.place.filter(|_| self.interieur.pour_gpu).map(|p| InterieurGpu {
+                mat: &self.interieur.mat,
+                grilles: &self.interieur.grilles,
+                place: p,
+                grain: p.grain as f32,
+                cw: self.cw as f32,
+                demi: self.ch as f32 / 2.0,
+                yard: YARD,
+                sh: SH,
+            }),
             cour: self.paysage.place.map(|p| (self.paysage.art(), p)),
-            dessus: &self.dessus,
+            sur: &self.sur,
+            sur_sales: &self.sur_sales,
+            ajout: &self.ajout,
+            ajout_sales: &self.ajout_sales,
+            lumiere: &self.lumiere_gpu,
         })
     }
 
     /// L'image de la dernière composition, dans `pixels` (`w` × `h`) : les cellules, l'intérieur et la cour agrandis au
     /// plus proche sous les transparentes, les détails fins de la pièce par-dessus.
     pub fn aplatir(&self, pixels: &mut [u32], w: usize, h: usize) {
+        self.aplatir_zone(pixels, w, h, (0, 0, w, h));
+    }
+
+    /// De même, dans la seule zone `(x0, y0, x1, y1)`.
+    fn aplatir_zone(&self, pixels: &mut [u32], w: usize, h: usize, zone: (usize, usize, usize, usize)) {
         let mut couches: Vec<(&[u32], &PlaceArt)> = Vec::new();
         if let Some(p) = &self.interieur.place {
             couches.push((&self.interieur.art, p));
@@ -561,7 +639,7 @@ impl SceneForge {
             couches.push((self.paysage.art(), p));
         }
         let details: &[(usize, u32)] = if self.interieur.place.is_some() { &self.interieur.details } else { &[] };
-        aplatir_dans(pixels, &self.cellules, w, h, &couches, details);
+        aplatir_dans(pixels, &self.cellules, w, h, &couches, details, zone);
     }
 
     pub fn recevoir(&mut self, etat: Etat) {
@@ -614,6 +692,7 @@ impl crate::scene::Scene for SceneForge {
         monde.clock = horloge;
         let etat = self.etat.as_ref()?;
         let (cw, ch) = (image.cellule.0 as i32, image.cellule.1 as i32);
+        (self.cw, self.ch) = (cw, ch);
         let tick = etat.tick + e;
         let gala = monde.galadriel();
         // les cases du pet, faites une fois par hauteur de cellule et par cape
@@ -664,7 +743,6 @@ impl crate::scene::Scene for SceneForge {
                 cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch)
             };
             self.cellules_zones = cellules_changees(&cells, if neuve { None } else { Some(&self.avant) }, cols, cw, ch);
-            self.dessus.clear();
             // ce que les sprites ont couvert à la dernière image redevient ce que disent les couches
             if let Some(z) = self.dessus_avant.take() {
                 zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
@@ -673,7 +751,8 @@ impl crate::scene::Scene for SceneForge {
             if self.forge.ctx.interieur_fin {
                 if let (Some(pose), Some(grille)) = (&self.forge.pose, &self.forge.grille_lumiere) {
                     let _c = chrono(2);
-                    if let Some(z) = self.interieur.composer(w, h, x0, cols, cw, ch, &monde, etat.activite, pose, tick, grille) {
+                    let verifier = VERIFIER.load(Ordering::Relaxed);
+                    if let Some(z) = self.interieur.composer(self.gpu, !self.gpu || verifier, w, h, x0, cols, cw, ch, &monde, etat.activite, pose, tick, grille) {
                         zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                     }
                 }
@@ -686,10 +765,9 @@ impl crate::scene::Scene for SceneForge {
                     zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                 }
             }
-            let _c = chrono(7);
-            self.aplatir(image.pixels, w, h);
-            if self.interieur.place.is_some() {
-                self.dessus.extend(self.interieur.details.iter().map(|&(i, _)| ((i % w) as i32, (i / w) as i32, (i % w) as i32 + 1, (i / w) as i32 + 1)));
+            if !self.gpu || VERIFIER.load(Ordering::Relaxed) {
+                let _c = chrono(7);
+                self.aplatir(image.pixels, w, h);
             }
         } else {
             let neuve = neuve || self.en_couches;
@@ -783,30 +861,93 @@ impl crate::scene::Scene for SceneForge {
         }
         // les jauges au sol, sous lui quand il passe dessus
         let sprites = chrono(5);
-        let mut peints: Vec<_> = jauges::peindre(image.pixels, w, h, cw, ch, &monde).into_iter().collect();
-        // le cadeau des agents, dans l'herbe
-        for (c, e) in &self.forge.cadeaux {
-            peints.extend(cadeau::peindre(c, e.as_ref(), image.pixels, w, h, x0, cw, ch));
-        }
-        // la panthère, au pixel d'art, derrière lui et ses invités
-        if let Some((cat, e)) = &self.forge.chat {
-            peints.extend(chat::peindre(cat, e.as_ref(), image.pixels, w, h, x0, cw, ch));
-        }
-        // les louveteaux, au pixel d'art comme elle, et leur coin de cour derrière eux
-        if let Some((s, e)) = &self.forge.coin {
-            peints.extend(louveteau::peindre_coin(*s, SH, monde.clock, e.as_ref(), image.pixels, w, h, x0, cw, ch));
-        }
-        for (c, e) in &self.forge.louveteaux {
-            peints.extend(louveteau::peindre(c, e.as_ref(), image.pixels, w, h, x0, cw, ch));
-        }
-        peints.extend(acteurs.iter().filter_map(|a| pet::peindre(a, image.pixels, w, h, x0, cw, ch)));
-        // les chouettes messagères, au-dessus de tout le monde
-        for (c, e) in &self.forge.chouettes {
-            peints.extend(chouette::peindre(c, e.as_ref(), image.pixels, w, h, x0, cw, ch));
-        }
         let fete = monde.fete();
-        peints.extend(acteurs.iter().filter_map(|a| interieur::peindre_chapeau_acteur(a, fete, image.pixels, w, h, x0, cw, ch)));
-        peints.extend(self.gerbe.peindre(image.pixels, w, h));
+        let forge = &self.forge;
+        let peindre_sprites = |px: &mut [u32]| -> Vec<(i32, i32, i32, i32)> {
+            let mut peints: Vec<_> = jauges::peindre(px, w, h, cw, ch, &monde).into_iter().collect();
+            // le cadeau des agents, dans l'herbe
+            for (c, e) in &forge.cadeaux {
+                peints.extend(cadeau::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
+            }
+            // la panthère, au pixel d'art, derrière lui et ses invités
+            if let Some((cat, e)) = &forge.chat {
+                peints.extend(chat::peindre(cat, e.as_ref(), px, w, h, x0, cw, ch));
+            }
+            // les louveteaux, au pixel d'art comme elle, et leur coin de cour derrière eux
+            if let Some((s, e)) = &forge.coin {
+                peints.extend(louveteau::peindre_coin(*s, SH, monde.clock, e.as_ref(), px, w, h, x0, cw, ch));
+            }
+            for (c, e) in &forge.louveteaux {
+                peints.extend(louveteau::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
+            }
+            peints.extend(acteurs.iter().filter_map(|a| pet::peindre(a, px, w, h, x0, cw, ch)));
+            // les chouettes messagères, au-dessus de tout le monde
+            for (c, e) in &forge.chouettes {
+                peints.extend(chouette::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
+            }
+            peints.extend(acteurs.iter().filter_map(|a| interieur::peindre_chapeau_acteur(a, fete, px, w, h, x0, cw, ch)));
+            peints
+        };
+        let plat = !couches || !self.gpu || VERIFIER.load(Ordering::Relaxed);
+        let mut peints = if plat { peindre_sprites(image.pixels) } else { Vec::new() };
+        if plat {
+            peints.extend(self.gerbe.peindre(image.pixels, w, h));
+        }
+        if couches && self.gpu {
+            // §15.144, étape 4 : les sprites sur leur calque, transparent ailleurs ; les détails fins de la pièce dessous.
+            // Les jauges et la lueur du brasero se mêlent à ce qui est dessous : leur fond y est aplati d'abord
+            let mut sur = std::mem::take(&mut self.sur);
+            if sur.len() != w * h {
+                sur = vec![0; w * h];
+                self.sur_rects.clear();
+            }
+            self.sur_sales.clear();
+            for r in std::mem::take(&mut self.sur_rects) {
+                effacer(&mut sur, w, h, r);
+                self.sur_sales.push(r);
+            }
+            let mut rects = Vec::new();
+            if self.interieur.place.is_some() {
+                for &(i, c) in &self.interieur.details {
+                    if let Some(d) = sur.get_mut(i) {
+                        *d = c;
+                        rects.push(((i % w) as i32, (i / w) as i32, (i % w) as i32 + 1, (i / w) as i32 + 1));
+                    }
+                }
+            }
+            let mut fonds = Vec::new();
+            if monde.gauges == Some(true) {
+                fonds.push((((YARD - x0) * cw).max(0), h as i32 - ch - 3, w as i32, h as i32));
+            }
+            if let Some((s, _)) = &self.forge.coin {
+                fonds.push(louveteau::lueur_coin(*s, SH, x0, cw, ch, w, h));
+            }
+            for &(l, t, r, b) in &fonds {
+                if l < r && t < b {
+                    self.aplatir_zone(&mut sur, w, h, (l.max(0) as usize, t.max(0) as usize, r.max(0) as usize, b.max(0) as usize));
+                    rects.push((l, t, r, b));
+                }
+            }
+            rects.extend(peindre_sprites(&mut sur));
+            self.sur_sales.extend(&rects);
+            self.sur_rects = rects;
+            self.sur = sur;
+            // la gerbe, à ajouter
+            let mut ajout = std::mem::take(&mut self.ajout);
+            if ajout.len() != w * h {
+                ajout = vec![0; w * h];
+                self.ajout_rects.clear();
+            }
+            self.ajout_sales.clear();
+            for r in std::mem::take(&mut self.ajout_rects) {
+                effacer(&mut ajout, w, h, r);
+                self.ajout_sales.push(r);
+            }
+            let rects: Vec<_> = self.gerbe.peindre(&mut ajout, w, h).into_iter().collect();
+            self.ajout_sales.extend(&rects);
+            self.ajout_rects = rects;
+            self.ajout = ajout;
+        }
         // chez Galadriel, ce qui passe devant elle
         if gala {
             let elle = acteurs.first().filter(|a| a.perso == Perso::Galadriel).map(|a| a.x);
@@ -818,8 +959,16 @@ impl crate::scene::Scene for SceneForge {
             peints.extend(dehors);
         }
         drop(sprites);
-        // la lumière dans l'air, par-dessus tout ce qui est peint dans la pièce
-        if !gala {
+        // la lumière dans l'air, par-dessus tout ce qui est peint dans la pièce ; pour le GPU, ses nombres (étape 6)
+        if couches && self.gpu {
+            let _c = chrono(6);
+            let bord = (YARD - x0) * cw;
+            self.lumiere_gpu = lumiere::LumiereGpu {
+                halos: lumiere::halos_gpu(w, h, &self.forge.lueurs, x0, cw, ch, bord),
+                rai: self.forge.jour.and_then(|jour| lumiere::rai_gpu(w, h, jour, monde.heure_ciel(), monde.clock, x0, cw, ch, bord)),
+            };
+        }
+        if !gala && plat {
             let _c = chrono(6);
             if let Some(jour) = self.forge.jour {
                 peints.extend(lumiere::rai(image.pixels, w, h, jour, monde.heure_ciel(), monde.clock, x0, cw, ch, (YARD - x0) * cw));
@@ -831,7 +980,6 @@ impl crate::scene::Scene for SceneForge {
             if couches {
                 // l'image se refait des couches à chaque fois : rien à repeindre dessous, seulement à effacer
                 self.dessus_avant = Some(self.dessus_avant.map_or((l, t, r, b), |z| (z.0.min(l), z.1.min(t), z.2.max(r), z.3.max(b))));
-                self.dessus.push((l, t, r, b));
                 continue;
             }
             // sous lui et sous la gerbe, les cellules ne sont plus ce que `cells` en dit : à

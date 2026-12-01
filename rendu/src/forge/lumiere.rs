@@ -583,6 +583,69 @@ pub struct Lueur {
     pub eclat: f32,
 }
 
+/// Un halo tel que le GPU le refait (§15.144, étape 6) : les nombres que `halos` calcule avant sa boucle de pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HaloGpu {
+    pub cx: f32,
+    pub cy: f32,
+    pub r2: f32,
+    pub haut: f32,
+    /// gauche, haut, droite, bas, en pixels d'image
+    pub zone: (i32, i32, i32, i32),
+    pub rgb: [f32; 3],
+    pub eclat: f32,
+}
+
+/// Le rai de jour tel que le GPU le refait : les nombres que `rai` calcule avant ses boucles, et ses grains de poussière
+/// (coin en pixels d'image, éclat).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RaiGpu {
+    pub rgb: [f32; 3],
+    pub force: f32,
+    pub gauche: f32,
+    pub droite: f32,
+    pub haut: f32,
+    pub appui: f32,
+    pub sol: f32,
+    pub pente: f32,
+    pub x0: f32,
+    pub sx: f32,
+    pub sy: f32,
+    pub plume: f32,
+    pub zone: (i32, i32, i32, i32),
+    pub grain: i32,
+    pub grains: Vec<(i32, i32, f32)>,
+}
+
+/// La lumière dans l'air d'une image, pour le GPU : ce que `halos` et `rai` ajouteraient.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LumiereGpu {
+    pub halos: Vec<HaloGpu>,
+    pub rai: Option<RaiGpu>,
+}
+
+/// Le halo de `l` dans une image de `h` de haut, borné à `droite_max` ; rien s'il ne touche rien.
+fn halo_gpu(l: &Lueur, h: usize, x0: i32, cw: i32, ch: i32, droite_max: i32) -> Option<HaloGpu> {
+    if l.eclat < 0.004 {
+        return None;
+    }
+    let cx = (l.x - x0 as f32 + 0.5) * cw as f32;
+    let cy = (l.y + 0.5) * ch as f32 / 2.0;
+    let r = l.portee * cw as f32;
+    let (gauche, haut) = ((cx - r).floor().max(0.0) as i32, (cy - r / l.haut.max(1.0)).floor().max(0.0) as i32);
+    let (droite, bas) = (((cx + r).ceil() as i32).min(droite_max), ((cy + r).ceil() as i32).min(h as i32));
+    if gauche >= droite || haut >= bas {
+        return None;
+    }
+    Some(HaloGpu { cx, cy, r2: r * r, haut: l.haut, zone: (gauche, haut, droite, bas), rgb: l.rgb, eclat: l.eclat })
+}
+
+/// Les halos de `lueurs` pour le GPU.
+#[allow(clippy::too_many_arguments)]
+pub fn halos_gpu(w: usize, h: usize, lueurs: &[Lueur], x0: i32, cw: i32, ch: i32, bord: i32) -> Vec<HaloGpu> {
+    lueurs.iter().filter_map(|l| halo_gpu(l, h, x0, cw, ch, bord.min(w as i32))).collect()
+}
+
 /// La lumière dans l'air, comme les jeux en sprites 2D la simulent : autour de chaque lueur, un
 /// halo doux ajouté aux pixels déjà peints (scène, personnages, étincelles), sans marches, borné à
 /// la pièce (`bord`, en pixels d'image). Rend les rectangles touchés : leurs cellules se repeignent
@@ -590,22 +653,10 @@ pub struct Lueur {
 #[allow(clippy::too_many_arguments)]
 pub fn halos(px: &mut [u32], w: usize, h: usize, lueurs: &[Lueur], x0: i32, cw: i32, ch: i32, bord: i32) -> Vec<(i32, i32, i32, i32)> {
     let mut zones = Vec::new();
-    let droite_max = bord.min(w as i32);
-    for l in lueurs {
-        if l.eclat < 0.004 {
-            continue;
-        }
-        let cx = (l.x - x0 as f32 + 0.5) * cw as f32;
-        let cy = (l.y + 0.5) * ch as f32 / 2.0;
-        let r = l.portee * cw as f32;
-        let (gauche, haut) = ((cx - r).floor().max(0.0) as i32, (cy - r / l.haut.max(1.0)).floor().max(0.0) as i32);
-        let (droite, bas) = (((cx + r).ceil() as i32).min(droite_max), ((cy + r).ceil() as i32).min(h as i32));
-        if gauche >= droite || haut >= bas {
-            continue;
-        }
-        let r2 = r * r;
+    for g in halos_gpu(w, h, lueurs, x0, cw, ch, bord) {
+        let HaloGpu { cx, cy, r2, zone: (gauche, haut, droite, bas), .. } = g;
         for y in haut..bas {
-            let dy = (y as f32 + 0.5 - cy) * if (y as f32 + 0.5) < cy { l.haut } else { 1.0 };
+            let dy = (y as f32 + 0.5 - cy) * if (y as f32 + 0.5) < cy { g.haut } else { 1.0 };
             for x in gauche..droite {
                 let dx = x as f32 + 0.5 - cx;
                 let t = (dx * dx + dy * dy) / r2;
@@ -618,9 +669,9 @@ pub fn halos(px: &mut [u32], w: usize, h: usize, lueurs: &[Lueur], x0: i32, cw: 
                 if p >> 24 == 0 {
                     continue;
                 }
-                let f = (1.0 - t) * (1.0 - t) * (1.0 - t) * l.eclat * 255.0;
+                let f = (1.0 - t) * (1.0 - t) * (1.0 - t) * g.eclat * 255.0;
                 let plus = |d: u32, k: f32| ((((p >> d) & 255) as f32 + k * f).min(255.0) as u32) << d;
-                px[i] = (p & 0xff00_0000) | plus(16, l.rgb[0]) | plus(8, l.rgb[1]) | plus(0, l.rgb[2]);
+                px[i] = (p & 0xff00_0000) | plus(16, g.rgb[0]) | plus(8, g.rgb[1]) | plus(0, g.rgb[2]);
             }
         }
         zones.push((gauche, haut, droite, bas));
@@ -633,7 +684,7 @@ pub fn halos(px: &mut [u32], w: usize, h: usize, lueurs: &[Lueur], x0: i32, cw: 
 /// pixel, ajouté par-dessus tout ce qui est peint dans la pièce (borné à `bord`), comme `halos` ; rend le
 /// rectangle touché.
 #[allow(clippy::too_many_arguments)]
-pub fn rai(px: &mut [u32], w: usize, h: usize, jour: ([f32; 3], f32), heure: f64, horloge: i64, x0: i32, cw: i32, ch: i32, bord: i32) -> Option<(i32, i32, i32, i32)> {
+pub fn rai_gpu(w: usize, h: usize, jour: ([f32; 3], f32), heure: f64, horloge: i64, x0: i32, cw: i32, ch: i32, bord: i32) -> Option<RaiGpu> {
     let (rgb, force) = jour;
     if force <= 0.0 {
         return None;
@@ -651,6 +702,30 @@ pub fn rai(px: &mut [u32], w: usize, h: usize, jour: ([f32; 3], f32), heure: f64
         return None;
     }
     let plume = cw as f32 * 1.4;
+    // la poussière : des grains qui descendent lentement en dérivant, chacun à sa place dans le rai
+    let grain = (cw / 5).max(1);
+    let mut grains = Vec::with_capacity(9);
+    for g in 0..9i64 {
+        let periode = 260 + (hasard(g * 31 + 7) * 200.0) as i64;
+        let age = (horloge + (hasard(g * 13 + 3) * periode as f64) as i64).rem_euclid(periode) as f32 / periode as f32;
+        let v = age * (sol - appui - 1.0);
+        let u = hasard(g * 17 + 11) as f32 + 0.08 * (age * 6.283 * 2.0 + g as f32).sin();
+        let gx = ((gauche + 1.0 + u * (droite - gauche - 2.0) + pente * v - x0 as f32) * sx) as i32;
+        let gy = ((appui + v) * sy) as i32;
+        // il paraît et s'efface au bout de son chemin
+        let eclat = (age * 5.0).min((1.0 - age) * 5.0).min(1.0) * force * 0.9 * 255.0;
+        grains.push((gx, gy, eclat));
+    }
+    Some(RaiGpu { rgb, force, gauche, droite, haut, appui, sol, pente, x0: x0 as f32, sx, sy, plume, zone: (l, t, r, b), grain, grains })
+}
+
+/// Le rai de jour : de la fenêtre au sol, une bande de lumière à la couleur du ciel, penchée selon l'heure (le
+/// soleil du matin la couche vers la droite, celui du soir vers la gauche), et sa poussière qui flotte. Au vrai
+/// pixel, ajouté par-dessus tout ce qui est peint dans la pièce (borné à `bord`), comme `halos` ; rend le
+/// rectangle touché.
+#[allow(clippy::too_many_arguments)]
+pub fn rai(px: &mut [u32], w: usize, h: usize, jour: ([f32; 3], f32), heure: f64, horloge: i64, x0: i32, cw: i32, ch: i32, bord: i32) -> Option<(i32, i32, i32, i32)> {
+    let RaiGpu { rgb, force, gauche, droite, haut, appui, sol, pente, x0: x0f, sx, sy, plume, zone: (l, t, r, b), grain, grains } = rai_gpu(w, h, jour, heure, horloge, x0, cw, ch, bord)?;
     for y in t..b {
         let vy = (y as f32 + 0.5) / sy;
         let v_bas = (vy - appui).max(0.0);
@@ -662,7 +737,7 @@ pub fn rai(px: &mut [u32], w: usize, h: usize, jour: ([f32; 3], f32), heure: f64
         } else {
             0.0
         };
-        let (a0, a1) = ((gauche + ogive + pente * v_bas - x0 as f32) * sx, (droite - ogive + pente * v_bas - x0 as f32) * sx);
+        let (a0, a1) = ((gauche + ogive + pente * v_bas - x0f) * sx, (droite - ogive + pente * v_bas - x0f) * sx);
         let k = force * (if vy < appui { 0.16 } else { 0.3 }) * (1.0 - 0.55 * p) * 255.0;
         for x in l..r {
             let xf = x as f32 + 0.5;
@@ -680,17 +755,7 @@ pub fn rai(px: &mut [u32], w: usize, h: usize, jour: ([f32; 3], f32), heure: f64
             px[i] = (q & 0xff00_0000) | plus(16, rgb[0]) | plus(8, rgb[1]) | plus(0, rgb[2]);
         }
     }
-    // la poussière : des grains qui descendent lentement en dérivant, chacun à sa place dans le rai
-    let grain = (cw / 5).max(1);
-    for g in 0..9i64 {
-        let periode = 260 + (hasard(g * 31 + 7) * 200.0) as i64;
-        let age = (horloge + (hasard(g * 13 + 3) * periode as f64) as i64).rem_euclid(periode) as f32 / periode as f32;
-        let v = age * (sol - appui - 1.0);
-        let u = hasard(g * 17 + 11) as f32 + 0.08 * (age * 6.283 * 2.0 + g as f32).sin();
-        let gx = ((gauche + 1.0 + u * (droite - gauche - 2.0) + pente * v - x0 as f32) * sx) as i32;
-        let gy = ((appui + v) * sy) as i32;
-        // il paraît et s'efface au bout de son chemin
-        let eclat = (age * 5.0).min((1.0 - age) * 5.0).min(1.0) * force * 0.9 * 255.0;
+    for (gx, gy, eclat) in grains {
         for y in gy..gy + grain {
             for x in gx..gx + grain {
                 if x < l || x >= r || y < t || y >= b {

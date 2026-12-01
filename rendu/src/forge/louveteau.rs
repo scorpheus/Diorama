@@ -319,6 +319,18 @@ pub fn emprise_coin(x: i32, sol: i32) -> (i32, i32, i32, i32) {
     (x - 3, sol - 6, 19, 6)
 }
 
+/// Ce que la lueur du brasero du coin éclaire, en pixels d'image (gauche, haut, droite, bas) : elle se mêle à ce qui est
+/// dessous, qui doit donc y être peint avant elle (§15.144).
+#[allow(clippy::too_many_arguments)]
+pub fn lueur_coin(x: i32, sol: i32, x0: i32, cw: i32, ch: i32, w: usize, h: usize) -> (i32, i32, i32, i32) {
+    const B: f32 = 15.0;
+    let em = emprise_coin(x, sol);
+    let (cwf, demi) = (cw as f32, ch as f32 / 2.0);
+    let (bx, by) = (((em.0 - x0) as f32 + B) * cwf, (em.1 as f32 + 3.6) * demi);
+    let r = 3.2 * cwf;
+    (((bx - r) as i32).max(0), ((by - r) as i32).max(0), ((bx + r) as i32).min(w as i32), ((by + r) as i32).min(h as i32))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn peindre_coin(x: i32, sol: i32, temps: i64, e: Option<&Eclairage>, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
     let em = emprise_coin(x, sol);
