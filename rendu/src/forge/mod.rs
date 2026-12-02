@@ -175,6 +175,8 @@ pub struct Couches<'a> {
     pub ajout_sales: &'a [(i32, i32, i32, i32)],
     /// la lumière dans l'air, que le GPU ajoute
     pub lumiere: &'a lumiere::LumiereGpu,
+    /// les sprites, posés par-dessus `sur` dans cet ordre (Völund, CHANTIER_DIORAMA_GPU.md, étape 1)
+    pub sprites: &'a [pet::SpriteGpu],
 }
 
 /// L'intérieur que le GPU projette (§15.144, étape 3) : ses matériaux à la résolution d'art (0xMMRRGGBB, `MM` le mode
@@ -441,6 +443,59 @@ impl Forge {
     }
 }
 
+/// Un peintre du processeur saisi dans une image à lui (CHANTIER_DIORAMA_GPU.md, étape 1) : sa place commence à la
+/// colonne de forge `gx` et en a `large`, deux de marge de chaque côté ; il peint comme dans l'image entière, la
+/// première colonne montrée devenant la sienne. Rend le sprite de ce qu'il a couvert, déjà éclairé.
+fn saisir(h: usize, x0: i32, cw: i32, gx: i32, large: i32, peindre: impl FnOnce(&mut [u32], usize, i32) -> Option<(i32, i32, i32, i32)>) -> Option<pet::SpriteGpu> {
+    let gauche = gx - 2;
+    let w = ((large + 4) * cw).max(1) as usize;
+    let mut px = vec![0u32; w * h];
+    let (l, t, r, b) = peindre(&mut px, w, gauche)?;
+    let (l, t, r, b) = (l.max(0), t.max(0), r.min(w as i32), b.min(h as i32));
+    if l >= r || t >= b {
+        return None;
+    }
+    let mut v = Vec::with_capacity(((r - l) * (b - t)) as usize);
+    for y in t..b {
+        v.extend_from_slice(&px[y as usize * w + l as usize..y as usize * w + r as usize]);
+    }
+    Some(pet::SpriteGpu { image: pet::ImageSprite::Libre(std::sync::Arc::new(v), (r - l) as u32, (b - t) as u32, 0), x: (gauche - x0) * cw + l, y: t, grain: 1, lumiere: pet::LumiereSprite::Aucune })
+}
+
+/// Les sprites de l'image pour le GPU, dans l'ordre où `peindre_sprites` les peint après les jauges : les cadeaux, le
+/// chat, les louveteaux, les acteurs, les chouettes, les chapeaux. Le chat et les acteurs partent sans lumière (leur
+/// pose, leur case), le GPU l'applique ; les autres, rares, sont saisis déjà peints.
+#[allow(clippy::too_many_arguments)]
+fn sprites_gpu(forge: &Forge, acteurs: &[pet::Acteur], fete: Option<monde::Fete>, monde: &Monde, h: usize, x0: i32, cw: i32, ch: i32) -> Vec<pet::SpriteGpu> {
+    let mut l = Vec::new();
+    for (c, e) in &forge.cadeaux {
+        let (x, _, large, _) = cadeau::emprise(c);
+        l.extend(saisir(h, x0, cw, x, large, |px, w, g| cadeau::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
+    }
+    if let Some((cat, e)) = &forge.chat {
+        l.extend(chat::sprite(cat, e.as_ref(), x0, cw, ch));
+    }
+    if let Some((s, e)) = &forge.coin {
+        let (x, _, large, _) = louveteau::emprise_coin(*s, SH);
+        l.extend(saisir(h, x0, cw, x, large, |px, w, g| louveteau::peindre_coin(*s, SH, monde.clock, e.as_ref(), px, w, h, g, cw, ch)));
+    }
+    for (c, e) in &forge.louveteaux {
+        let (x, _, large, _) = louveteau::emprise(c);
+        l.extend(saisir(h, x0, cw, x, large, |px, w, g| louveteau::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
+    }
+    l.extend(acteurs.iter().filter_map(|a| pet::sprite(a, x0, cw, ch)));
+    for (c, e) in &forge.chouettes {
+        let (x, _, large, _) = chouette::emprise(c);
+        l.extend(saisir(h, x0, cw, x, large, |px, w, g| chouette::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
+    }
+    if fete.is_some() {
+        for a in acteurs {
+            l.extend(saisir(h, x0, cw, a.x as i32 - 15, 30, |px, w, g| interieur::peindre_chapeau_acteur(a, fete, px, w, h, g, cw, ch)));
+        }
+    }
+    l
+}
+
 /// Dehors, la lumière du ciel : passé la porte, celle de la pièce (bornée à son dernier pixel)
 /// s'efface en quatre pixels de forge, et seule en reste la part qui passe la porte. Galadriel a
 /// sa lueur à elle : la nuit ne l'éteint pas.
@@ -643,6 +698,8 @@ pub struct SceneForge {
     ajout_rects: Vec<(i32, i32, i32, i32)>,
     ajout_sales: Vec<(i32, i32, i32, i32)>,
     lumiere_gpu: lumiere::LumiereGpu,
+    /// les sprites de la dernière image, pour le GPU (étape 1 de Völund), dans l'ordre où ils se posent
+    sprites: Vec<pet::SpriteGpu>,
     /// la taille des cellules de la dernière image
     cw: i32,
     ch: i32,
@@ -655,7 +712,7 @@ impl SceneForge {
     }
 
     pub fn new() -> Self {
-        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), gpu: false, sur: Vec::new(), sur_rects: Vec::new(), sur_sales: Vec::new(), ajout: Vec::new(), ajout_rects: Vec::new(), ajout_sales: Vec::new(), lumiere_gpu: Default::default(), cw: 0, ch: 0 }
+        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), gpu: false, sur: Vec::new(), sur_rects: Vec::new(), sur_sales: Vec::new(), ajout: Vec::new(), ajout_rects: Vec::new(), ajout_sales: Vec::new(), lumiere_gpu: Default::default(), sprites: Vec::new(), cw: 0, ch: 0 }
     }
 
     /// Les couches de la dernière image, si elle a été faite en couches (hors Galadriel et Route du Rhum).
@@ -697,6 +754,7 @@ impl SceneForge {
             ajout: &self.ajout,
             ajout_sales: &self.ajout_sales,
             lumiere: &self.lumiere_gpu,
+            sprites: &self.sprites,
         })
     }
 
@@ -1043,7 +1101,12 @@ impl crate::scene::Scene for SceneForge {
                 }
             }
             drop(_z);
-            rects.extend(peindre_sprites(&mut sur));
+            // étape 1 (CHANTIER_DIORAMA_GPU.md) : les jauges seules restent dans le calque ; les sprites partent en liste,
+            // que le GPU pose par-dessus dans l'ordre des peintres, la lumière comprise
+            rects.extend(jauges::peindre(&mut sur, w, h, cw, ch, &monde));
+            let _z = profil("sprites:liste");
+            self.sprites = sprites_gpu(&self.forge, &acteurs, fete, &monde, h, x0, cw, ch);
+            drop(_z);
             self.sur_sales.extend(&rects);
             self.sur_rects = rects;
             self.sur = sur;

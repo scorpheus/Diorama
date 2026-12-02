@@ -10,7 +10,9 @@
 use super::atelier::{CAT_FLOOR_Y, CAT_SILL};
 use super::monde::{Chat, ModeChat};
 use super::paysage::GRAIN;
-use super::pet::Eclairage;
+use super::pet::{Eclairage, ImageSprite, LumiereSprite, SpriteGpu};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::f32::consts::PI;
 
 /// Où elle se tient, en pixels de forge : la gauche, le haut, la largeur, la hauteur ; le bas est le sol (ou
@@ -95,8 +97,8 @@ fn le_long(u: f32, v: f32, p: [(f32, f32); 4], r0: f32, r1: f32) -> bool {
 }
 
 /// Ce qu'il y a en (u, v), en pixels de forge dans son emprise, tournée vers la gauche : debout ou en marche.
-/// `phase` : le pas, en tours ; `None`, arrêtée. `age` : les tics, pour la queue qui ondule.
-fn debout(u: f32, v: f32, phase: Option<f32>, age: f32) -> u8 {
+/// `phase` : le pas, en tours ; `None`, arrêtée. `ondule` : où en est la queue, de −1 à 1.
+fn debout(u: f32, v: f32, phase: Option<f32>, ondule: f32) -> u8 {
     let sol = 7.0;
     let marche = phase.is_some();
     let ph = phase.unwrap_or(0.0);
@@ -151,7 +153,6 @@ fn debout(u: f32, v: f32, phase: Option<f32>, age: f32) -> u8 {
         return POIL;
     }
     // la queue : elle pend, et son bout remonte ; elle ondule
-    let ondule = (age * if marche { 0.5 } else { 0.18 }).sin();
     let q = [(11.7, 3.0), (13.3, 3.1), (13.7 + ondule * 0.15, 6.2), (12.9 + ondule * 0.4, 5.3 - ondule * 0.2)];
     if le_long(u, v, q, 0.42, 0.3) {
         return QUEUE;
@@ -164,8 +165,8 @@ fn debout(u: f32, v: f32, phase: Option<f32>, age: f32) -> u8 {
 }
 
 /// Roulée en boule sur l'appui (l'emprise de 11 × 8, l'appui en bas) : elle respire.
-fn roulee(u: f32, v: f32, age: f32) -> u8 {
-    let souffle = 0.1 * (age * 0.35).sin();
+fn roulee(u: f32, v: f32, souffle: f32) -> u8 {
+    let souffle = 0.1 * souffle;
     // la tête posée sur les pattes de devant, le museau crème, deux oreilles
     if ell(u, v, 1.0, 6.55, 0.7, 0.5) {
         return CREME;
@@ -191,18 +192,62 @@ fn roulee(u: f32, v: f32, age: f32) -> u8 {
 /// La peint, au pixel d'art, en pixels d'écran ; `x0` la première colonne de forge montrée. Rend ce qu'elle a
 /// couvert.
 #[allow(clippy::too_many_arguments)]
-pub fn peindre(cat: &Chat, e: Option<&Eclairage>, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
-    let (ex, ey, ew, eh) = emprise(cat);
+/// Une pose du chat sans lumière (Völund, CHANTIER_DIORAMA_GPU.md, étape 1) : ses couleurs au pixel d'art, `nx` ×
+/// `ny`, la hauteur `haut` de son premier rang dans l'emprise (en pixels de forge), son dernier rang peint, et son image
+/// pour le GPU (opaque, 0 où elle n'est pas) que `cle` nomme.
+pub struct Pose {
+    nx: usize,
+    ny: usize,
+    haut: f32,
+    bas: Option<usize>,
+    col: Vec<Option<[f32; 3]>>,
+    image: Arc<Vec<u32>>,
+    cle: u64,
+}
+
+/// La pose du chat à ce tic, déjà faite si elle l'a été : la queue et le souffle au huitième de leur course (ses
+/// formes ne bougent qu'au pixel d'art), le pas modulo 4 (les jambes et la tête n'en lisent que des sinus d'un tour), le
+/// z qui monte. Le processeur la refaisait à chaque tic, rosettes comprises (0,28 ms, la capture Tracy du 02-12).
+fn pose(cat: &Chat, cw: i32, ch: i32) -> Arc<Pose> {
+    use std::hash::{Hash, Hasher};
+    let dort = cat.mode == ModeChat::Roof;
+    let droite = !dort && cat.dir.unwrap_or(if cat.mode == ModeChat::Flee { 1 } else { -1 }) > 0;
+    let pas = match cat.step {
+        Some(s) if s >= 0 => Some(s.rem_euclid(4)),
+        _ => None,
+    };
+    let age = cat.age as f32;
+    let huitieme = |x: f32| (x * 8.0).round() / 8.0;
+    let ondule = if dort { 0.0 } else { huitieme((age * if pas.is_some() { 0.5 } else { 0.18 }).sin()) };
+    let souffle = if dort { huitieme((age * 0.35).sin()) } else { 0.0 };
+    let z = if dort && cat.age % 40 < 12 { cat.age % 40 } else { -1 };
+    let (_, _, ew, eh) = emprise(cat);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (dort, droite, pas, ondule.to_bits(), souffle.to_bits(), z, cw, ch, ew, eh).hash(&mut h);
+    let cle = h.finish() | 1;
+    static POSES: OnceLock<Mutex<HashMap<u64, Arc<Pose>>>> = OnceLock::new();
+    let poses = POSES.get_or_init(Default::default);
+    if let Some(p) = poses.lock().ok().and_then(|m| m.get(&cle).cloned()) {
+        return p;
+    }
+    let p = Arc::new(faire_pose(cat, cw, ch, pas, ondule, souffle, cle));
+    if let Ok(mut m) = poses.lock() {
+        if m.len() >= 64 {
+            m.clear();
+        }
+        m.insert(cle, p.clone());
+    }
+    p
+}
+
+fn faire_pose(cat: &Chat, cw: i32, ch: i32, pas: Option<i64>, ondule: f32, souffle: f32, cle: u64) -> Pose {
+    let (_, _, ew, eh) = emprise(cat);
     let g = GRAIN as f32;
     let (cwf, demi) = (cw as f32, ch as f32 / 2.0);
     let (nx, ny) = ((ew as f32 * cwf / g).ceil() as usize, (eh as f32 * demi / g).ceil() as usize);
     let dort = cat.mode == ModeChat::Roof;
     let droite = !dort && cat.dir.unwrap_or(if cat.mode == ModeChat::Flee { 1 } else { -1 }) > 0;
-    let phase = match cat.step {
-        Some(s) if s >= 0 => Some(s as f32 / 4.0),
-        _ => None,
-    };
-    let age = cat.age as f32;
+    let phase = pas.map(|s| s as f32 / 4.0);
     // la silhouette, pixel d'art par pixel d'art (le bas aligné sur le sol)
     let haut = eh as f32 - ny as f32 * g / demi;
     let mut forme = vec![VIDE; nx * ny];
@@ -213,7 +258,7 @@ pub fn peindre(cat: &Chat, e: Option<&Eclairage>, pixels: &mut [u32], w: usize, 
             if droite {
                 u = ew as f32 - u;
             }
-            forme[ay * nx + ax] = if dort { roulee(u, v, age) } else { debout(u, v, phase, age) };
+            forme[ay * nx + ax] = if dort { roulee(u, v, souffle) } else { debout(u, v, phase, ondule) };
         }
     }
     let a = |x: i32, y: i32| if x < 0 || y < 0 || x >= nx as i32 || y >= ny as i32 { VIDE } else { forme[y as usize * nx + x as usize] };
@@ -404,15 +449,49 @@ pub fn peindre(cat: &Chat, e: Option<&Eclairage>, pixels: &mut [u32], w: usize, 
             pose(pixel(3.3, 1.3 + hoche), hex(0xd08a6a));
         }
     }
+    let bas = (0..ny).rev().find(|&ay| (0..nx).any(|ax| col[ay * nx + ax].is_some()));
+    let image = col.iter().map(|c| c.map_or(0, |c| 0xFF00_0000 | (c[0].clamp(0.0, 255.0) as u32) << 16 | (c[1].clamp(0.0, 255.0) as u32) << 8 | c[2].clamp(0.0, 255.0) as u32)).collect();
+    Pose { nx, ny, haut, bas, col, image: Arc::new(image), cle }
+}
+
+/// Le haut de la pose en pixels de l'image : roulée, son dernier rang peint (le trait compris) se pose sur l'appui tel
+/// qu'interieur.rs le trace, au pixel près (user, 13-11 : « elle semble être 1 pixel au-dessus du bord ») ; debout, le
+/// bas sur le sol.
+fn dessus(p: &Pose, dort: bool, ey: i32, demi: f32) -> i32 {
+    let g = GRAIN as i32;
+    match p.bas.filter(|_| dort) {
+        Some(bas) => ((super::interieur::V_APPUI * demi / g as f32).round() as i32) * g - (bas as i32 + 1) * g,
+        None => (ey as f32 * demi + p.haut * demi).round() as i32,
+    }
+}
+
+/// Le chat pour le GPU : sa pose sans lumière, posée comme `peindre` la pose, et sa lumière au pixel de forge.
+pub fn sprite(cat: &Chat, e: Option<&Eclairage>, x0: i32, cw: i32, ch: i32) -> Option<SpriteGpu> {
+    let p = pose(cat, cw, ch);
+    if p.nx == 0 || p.ny == 0 {
+        return None;
+    }
+    let (ex, ey, _, _) = emprise(cat);
+    let (cwf, demi) = (cw as f32, ch as f32 / 2.0);
+    let g = GRAIN as i32;
+    let dort = cat.mode == ModeChat::Roof;
+    let lumiere = match e {
+        Some(e) => LumiereSprite::Proche { a: (ex - e.x0) as f32, b: ey as f32 + p.haut - e.y0 as f32, pas: (g as f32 / cwf, g as f32 / demi), e: e.clone() },
+        None => LumiereSprite::Aucune,
+    };
+    Some(SpriteGpu { image: ImageSprite::Libre(p.image.clone(), p.nx as u32, p.ny as u32, p.cle), x: (ex - x0) * cw, y: dessus(&p, dort, ey, demi), grain: g, lumiere })
+}
+
+pub fn peindre(cat: &Chat, e: Option<&Eclairage>, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
+    let p = pose(cat, cw, ch);
+    let (nx, ny, haut, col) = (p.nx, p.ny, p.haut, &p.col);
+    let (ex, ey, _, _) = emprise(cat);
+    let (cwf, demi) = (cw as f32, ch as f32 / 2.0);
+    let dort = cat.mode == ModeChat::Roof;
     // posée en pixels d'écran sous la lumière de la forge, lue au pixel de forge
     let gauche = (ex - x0) * cw;
     let g = GRAIN as i32;
-    // roulée, son dernier rang peint (le trait compris) se pose sur l'appui tel qu'interieur.rs le trace, au
-    // pixel près (user, 13-11 : « elle semble être 1 pixel au-dessus du bord ») ; debout, le bas sur le sol
-    let dessus = match (0..ny).rev().find(|&ay| (0..nx).any(|ax| col[ay * nx + ax].is_some())).filter(|_| dort) {
-        Some(bas) => ((super::interieur::V_APPUI * demi / g as f32).round() as i32) * g - (bas as i32 + 1) * g,
-        None => (ey as f32 * demi + haut * demi).round() as i32,
-    };
+    let dessus = dessus(&p, dort, ey, demi);
     let mut couvert: Option<(i32, i32, i32, i32)> = None;
     for ay in 0..ny {
         for ax in 0..nx {

@@ -760,6 +760,7 @@ fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, p
 
 /// Ce que les lampes posent autour de lui : un facteur par canal pour chaque pixel de forge
 /// d'un rectangle, lu entre les centres des pixels pour ne pas faire de paliers.
+#[derive(Clone)]
 pub struct Eclairage {
     pub x0: i32,
     pub y0: i32,
@@ -854,6 +855,75 @@ pub fn peindre(a: &Acteur, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: 
         }
     }
     Some((ox + i0 as i32, oy + j0 as i32, ox + i1 as i32, oy + j1 as i32))
+}
+
+/// Un sprite que l'appli pose sur le GPU (Völund, CHANTIER_DIORAMA_GPU.md, étape 1) : son image, le coin de son premier
+/// texel en pixels de l'image de la forge, le côté d'un texel en pixels, et la lumière que le shader lui applique comme
+/// le processeur le fait ici. Les sprites se posent dans l'ordre de la liste, par-dessus le calque `sur`.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct SpriteGpu {
+    pub image: ImageSprite,
+    pub x: i32,
+    pub y: i32,
+    pub grain: i32,
+    pub lumiere: LumiereSprite,
+}
+
+/// L'image d'un sprite, 0xAARRGGBB prémultipliés.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub enum ImageSprite {
+    /// une case d'une planche, que `cle` nomme pour toujours (le GPU la garde)
+    Case(Arc<Cases>, (Rangee, usize), u64),
+    /// une image faite pour lui, `w` × `h` ; `cle` la nomme pour toujours, ou 0 : à remonter à chaque tic
+    Libre(Arc<Vec<u32>>, u32, u32, u64),
+}
+
+#[allow(dead_code)]
+impl ImageSprite {
+    /// Ses pixels, sa taille et sa clé.
+    pub fn pixels(&self) -> Option<(&[u32], u32, u32, u64)> {
+        match self {
+            ImageSprite::Case(c, k, cle) => c.case(k.0, k.1).map(|c| (&c.px[..], c.w as u32, c.h as u32, *cle)),
+            ImageSprite::Libre(px, w, h, cle) => Some((&px[..], *w, *h, *cle)),
+        }
+    }
+}
+
+/// La lumière d'un sprite, telle que le processeur la pose.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub enum LumiereSprite {
+    /// déjà éclairé
+    Aucune,
+    /// lue entre les centres des pixels de forge, relief compris (`peindre`) : pour le pixel (X, Y) de l'image,
+    /// fx = X / cw + x0 − 0,5 − e.x0, fy = Y / demi − 0,5 − e.y0, chaque canal plafonné à l'alpha
+    Bilineaire { x0: f32, cw: f32, demi: f32, relief: f32, e: Eclairage },
+    /// au pixel de forge du centre de chaque texel (le chat, `chat::peindre`) : fx = ⌊a + (tx + 0,5) × pas.0⌋,
+    /// fy = ⌊b + (ty + 0,5) × pas.1⌋
+    Proche { a: f32, b: f32, pas: (f32, f32), e: Eclairage },
+}
+
+/// Le sprite de l'acteur `a`, pour le GPU : sa case telle quelle, et sa lumière (`peindre` sans le processeur).
+pub fn sprite(a: &Acteur, x0: i32, cw: i32, ch: i32) -> Option<SpriteGpu> {
+    let cases = cases_sans_attendre(a.perso, ch as u32, a.cape, a.accessoire)?;
+    let c = cases.case(a.rangee, a.image)?;
+    if c.w == 0 || c.h == 0 {
+        return None;
+    }
+    let demi = ch as f32 / 2.0;
+    let ox = ((a.x - x0 as f32) * cw as f32).round() as i32 + c.dx;
+    let oy = (a.y * demi).round() as i32 + c.dy;
+    let cle = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (tenue(a.perso, ch as u32, a.cape, a.accessoire).0, a.rangee, a.image).hash(&mut h);
+        h.finish() | 1
+    };
+    // sans lumière, la sienne : ses couleurs telles quelles, relief compris
+    let e = a.eclairage.clone().unwrap_or(Eclairage { x0: 0, y0: 0, w: 2, h: 2, k: vec![[1.0; 3]; 4] });
+    Some(SpriteGpu { image: ImageSprite::Case(cases.clone(), (a.rangee, a.image), cle), x: ox, y: oy, grain: 1, lumiere: LumiereSprite::Bilineaire { x0: x0 as f32, cw: cw as f32, demi, relief: RELIEF, e } })
 }
 
 #[cfg(test)]
