@@ -38,6 +38,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// Faites sur le GPU, les couches gardent aussi l'image aplatie du processeur, pour la comparer à la relecture du GPU
 /// (`ctl gpu scenes`, §15.144).
 pub static VERIFIER: AtomicBool = AtomicBool::new(false);
+/// Toutes les colonnes en lettres, l'intérieur fin compris (le test de l'étape 2 s'y compare).
+static TOUTES_LES_LETTRES: AtomicBool = AtomicBool::new(false);
+/// Les sprites peints dans le calque comme avant l'étape 1, sans liste (le test de la liste s'y compare).
+static SPRITES_DANS_SUR: AtomicBool = AtomicBool::new(false);
+/// Les images faites la cour seule en lettres (le même test vérifie qu'il en a fait).
+#[cfg(test)]
+static COUR_SEULE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Où se pose une couche faite à la résolution d'art (§15.144) : le pixel d'écran `(px, py)` de `zone` prend le pixel
 /// d'art `((px + dx) / grain, py / grain)` s'il tombe dans les colonnes `gx`, sur `aw` × `ah` pixels d'art.
@@ -439,6 +446,16 @@ impl Forge {
         }
         drop(_z);
         let _z = profil("image:to_cells");
+        // l'intérieur fin se peint sous des cellules vides : s'il n'y a aucune lettre, seule la cour se fait en lettres
+        // (le montant de la porte, la neige ; CHANTIER_DIORAMA_GPU.md, étape 2)
+        let interieur = YARD.clamp(debut, fin);
+        let debut = if interieur_fin && !TOUTES_LES_LETTRES.load(Ordering::Relaxed) && pixels::colonnes_vides(&scene, &accessoires::PALETTE, debut, interieur) {
+            #[cfg(test)]
+            COUR_SEULE.fetch_add(1, Ordering::Relaxed);
+            interieur
+        } else {
+            debut
+        };
         (vides_avant(pixels::to_cells(&scene, &accessoires::PALETTE, debut, fin, Some(&mut lumiere)), debut - x0, fin - debut), acteurs, coup)
     }
 }
@@ -1103,10 +1120,14 @@ impl crate::scene::Scene for SceneForge {
             drop(_z);
             // étape 1 (CHANTIER_DIORAMA_GPU.md) : les jauges seules restent dans le calque ; les sprites partent en liste,
             // que le GPU pose par-dessus dans l'ordre des peintres, la lumière comprise
-            rects.extend(jauges::peindre(&mut sur, w, h, cw, ch, &monde));
-            let _z = profil("sprites:liste");
-            self.sprites = sprites_gpu(&self.forge, &acteurs, fete, &monde, h, x0, cw, ch);
-            drop(_z);
+            if SPRITES_DANS_SUR.load(Ordering::Relaxed) {
+                rects.extend(peindre_sprites(&mut sur));
+                self.sprites.clear();
+            } else {
+                rects.extend(jauges::peindre(&mut sur, w, h, cw, ch, &monde));
+                let _z = profil("sprites:liste");
+                self.sprites = sprites_gpu(&self.forge, &acteurs, fete, &monde, h, x0, cw, ch);
+            }
             self.sur_sales.extend(&rects);
             self.sur_rects = rects;
             self.sur = sur;
@@ -1255,6 +1276,201 @@ mod tests {
 
     /// Peinte par morceaux image après image, la forge est celle qu'on peindrait en entier : rien
     /// de lui ni de ses invités ne reste où ils étaient, quand il marche ou qu'ils passent.
+    /// Ce que le calque des cellules montre encore quand la forge se fait pour le GPU (CHANTIER_DIORAMA_GPU.md,
+    /// étape 2) : par monde, les colonnes de forge où une cellule est opaque, et ses pixels opaques.
+    /// `cargo test --release banc_cellules_visibles -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn banc_cellules_visibles() {
+        use crate::scene::{Image, Scene};
+        use monde::{Messager, Nouvelle, Petit, Temps};
+        let (cw, ch) = (12u32, 26u32);
+        let mondes: Vec<(&str, Box<dyn Fn(&mut Etat)>)> = vec![
+            ("base", Box::new(|_| {})),
+            ("au travail", Box::new(|e| e.activite = Activite::Running)),
+            ("nuit", Box::new(|e| e.monde.hour = 23.0)),
+            ("aube", Box::new(|e| e.monde.hour = 6.5)),
+            ("orage", Box::new(|e| e.monde.weather = Some(Temps::Storm))),
+            ("arc-en-ciel", Box::new(|e| e.monde.weather = Some(Temps::Rainbow))),
+            ("noel", Box::new(|e| (e.monde.month, e.monde.day) = (12, 20))),
+            ("halloween nuit", Box::new(|e| (e.monde.month, e.monde.day, e.monde.hour) = (10, 30, 22.0))),
+            ("hiver", Box::new(|e| (e.monde.month, e.monde.day) = (1, 15))),
+            ("apprentis", Box::new(|e| e.monde.apprentices = (0..3).map(|i| Petit { seed: i, colour: e.monde.cape[0], age: 40, leaving: None }).collect())),
+            ("messagere", Box::new(|e| e.monde.messenger = Some(Messager { kind: Nouvelle::Done, age: 20 }))),
+            ("lanterne", Box::new(|e| e.monde.lantern_lit = true)),
+            ("dehors", Box::new(|e| e.monde.x = 30)),
+            ("non allumee", Box::new(|e| e.lit = false)),
+            ("compact", Box::new(|e| e.recadrage = Recadrage::Compact)),
+            ("large", Box::new(|e| e.extra = 12)),
+        ];
+        for (nom, changer) in &mondes {
+            let mut etat = Etat::lire(LIGNE).unwrap();
+            changer(&mut etat);
+            let (x0, x1) = crop(etat.recadrage);
+            let cols = if x1 == SW { SW + etat.extra.clamp(0, GROW) - x0 } else { x1 - x0 };
+            let (w, h) = (cols as u32 * cw, atelier::ROWS as u32 * ch);
+            let mut f = SceneForge::new();
+            f.gpu = true;
+            f.recevoir(etat);
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut colonnes = std::collections::BTreeMap::new();
+            for i in 0..12 {
+                f.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+            }
+            if !f.en_couches {
+                println!("{nom:<16}: pas en couches");
+                continue;
+            }
+            for (i, &p) in f.cellules.iter().enumerate() {
+                if p >> 24 != 0 {
+                    *colonnes.entry((i as u32 % w) / cw + x0 as u32).or_insert(0u32) += 1;
+                }
+            }
+            let total: u32 = colonnes.values().sum();
+            println!("{nom:<16}: {total:6} px opaques, colonnes {:?}", colonnes.keys().collect::<Vec<_>>());
+        }
+    }
+
+    /// Seule la cour en lettres quand l'intérieur fin n'en a aucune (CHANTIER_DIORAMA_GPU.md, étape 2) : les mêmes
+    /// cellules que toutes les colonnes faites, au fil des tics, par tous les temps.
+    #[test]
+    fn la_cour_seule_en_lettres_donne_les_memes_cellules() {
+        use monde::{Messager, Nouvelle, Temps};
+        let mondes: [fn(&mut Etat); 7] = [
+            |_| {},
+            |e| e.activite = Activite::Running,
+            |e| e.monde.hour = 23.0,
+            |e| e.monde.weather = Some(Temps::Storm),
+            |e| (e.monde.month, e.monde.day) = (1, 15),
+            |e| e.monde.messenger = Some(Messager { kind: Nouvelle::Done, age: 20 }),
+            |e| e.recadrage = Recadrage::Compact,
+        ];
+        let avant = COUR_SEULE.load(Ordering::Relaxed);
+        for changer in mondes {
+            let mut etat = Etat::lire(LIGNE).unwrap();
+            changer(&mut etat);
+            let faire = |toutes: bool| {
+                TOUTES_LES_LETTRES.store(toutes, Ordering::Relaxed);
+                let mut f = Forge { cour: cour::Cour::fine(), ..Forge::default() };
+                let v: Vec<Vec<u32>> = (0..30).map(|t| f.image(etat.recadrage, etat.activite, etat.tick + t, &etat.monde.plus_tard(t), true, etat.extra, true).0).collect();
+                (v, f.ctx.interieur_fin)
+            };
+            let ((a, fin), (b, _)) = (faire(false), faire(true));
+            TOUTES_LES_LETTRES.store(false, Ordering::Relaxed);
+            assert_eq!(a, b, "les cellules diffèrent");
+            assert!(fin, "l'intérieur fin n'a pas été fait : le test serait creux");
+        }
+        let courtes = COUR_SEULE.load(Ordering::Relaxed) - avant;
+        assert!(courtes >= 7 * 30, "la cour seule en lettres n'a servi qu'à {courtes} images sur 210");
+    }
+
+    /// Les sprites de la liste posés comme le shader `SPRITE` de Völund les pose (passes.rs), par-dessus `sur`.
+    fn poser_liste(sur: &mut [u32], w: usize, h: usize, liste: &[pet::SpriteGpu]) {
+        let canal = |v: u32, k: u32| ((v >> k) & 255) as f32 / 255.0;
+        for sp in liste {
+            let Some((px, iw, ih, _)) = sp.image.pixels() else { continue };
+            let g = sp.grain.max(1);
+            for py in sp.y..sp.y + ih as i32 * g {
+                for qx in sp.x..sp.x + iw as i32 * g {
+                    if qx < 0 || py < 0 || qx >= w as i32 || py >= h as i32 {
+                        continue;
+                    }
+                    let (tx, ty) = ((qx - sp.x).div_euclid(g), (py - sp.y).div_euclid(g));
+                    let s = px[(ty * iw as i32 + tx) as usize];
+                    let a = canal(s, 24);
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let rgb = [canal(s, 16), canal(s, 8), canal(s, 0)];
+                    let c = match &sp.lumiere {
+                        pet::LumiereSprite::Aucune => rgb,
+                        pet::LumiereSprite::Bilineaire { x0, cw, demi, relief, e } => {
+                            let k = |x: i32, y: i32| e.k[(y * e.w + x) as usize];
+                            let fx = qx as f32 / cw + x0 - 0.5 - e.x0 as f32;
+                            let fy = py as f32 / demi - 0.5 - e.y0 as f32;
+                            let ix = (fx.floor() as i32).clamp(0, (e.w - 2).max(0));
+                            let iy = (fy.floor() as i32).clamp(0, (e.h - 2).max(0));
+                            let (sx, sy) = ((fx - ix as f32).clamp(0.0, 1.0), (fy - iy as f32).clamp(0.0, 1.0));
+                            let (ix1, iy1) = ((ix + 1).min(e.w - 1), (iy + 1).min(e.h - 1));
+                            std::array::from_fn(|n| {
+                                let gch = k(ix, iy)[n] + (k(ix, iy1)[n] - k(ix, iy)[n]) * sy;
+                                let dr = k(ix1, iy)[n] + (k(ix1, iy1)[n] - k(ix1, iy)[n]) * sy;
+                                (rgb[n] * (gch + (dr - gch) * sx) * relief).min(a)
+                            })
+                        }
+                        pet::LumiereSprite::Proche { a: pa, b, pas, e } => {
+                            let fx = ((pa + (tx as f32 + 0.5) * pas.0).floor() as i32).clamp(0, e.w - 1);
+                            let fy = ((b + (ty as f32 + 0.5) * pas.1).floor() as i32).clamp(0, e.h - 1);
+                            let k = e.k[(fy * e.w + fx) as usize];
+                            std::array::from_fn(|n| (rgb[n] * k[n]).clamp(0.0, 1.0))
+                        }
+                    };
+                    let d = &mut sur[py as usize * w + qx as usize];
+                    let o = |v: f32, k: u32| ((v + canal(*d, k) * (1.0 - a)) * 255.0).round().clamp(0.0, 255.0) as u32;
+                    *d = o(a, 24) << 24 | o(c[0], 16) << 16 | o(c[1], 8) << 8 | o(c[2], 0);
+                }
+            }
+        }
+    }
+
+    /// La liste des sprites (CHANTIER_DIORAMA_GPU.md, étape 1), posée comme le shader la pose, redonne le calque que
+    /// le processeur peignait : Scorpheus, le chat, les louveteaux, la chouette, le cadeau, les chapeaux de Noël.
+    #[test]
+    fn la_liste_des_sprites_redonne_le_calque_peint() {
+        use crate::scene::{Image, Scene};
+        use monde::{Cadeau, Don, Messager, Nouvelle, Petit};
+        let (cw, ch) = (12u32, 26u32);
+        let etat_de = |depart: i64| {
+            let mut etat = Etat::lire(LIGNE).unwrap();
+            etat.activite = Activite::Running;
+            (etat.monde.month, etat.monde.day) = (12, 20);
+            etat.monde.apprentices = (0..3).map(|i| Petit { seed: i, colour: etat.monde.cape[0], age: 30 + 9 * i, leaving: None }).collect();
+            etat.monde.gift = Some(Don { kind: Cadeau::Coin, age: 10 });
+            etat.monde.clock += depart;
+            etat.monde.messenger = Some(Messager { kind: Nouvelle::Done, age: 8 });
+            etat
+        };
+        let (w, h) = (SW as u32 * cw, atelier::ROWS as u32 * ch);
+        let (mut libres, mut cases, mut ecart_max, mut au_dela) = (0, 0, 0u32, 0usize);
+        for depart in [0i64, 7, 23] {
+            let faire = |avant: bool| {
+                SPRITES_DANS_SUR.store(avant, Ordering::Relaxed);
+                let mut f = SceneForge::new();
+                f.gpu = true;
+                f.recevoir(etat_de(depart));
+                let mut px = vec![0u32; (w * h) as usize];
+                let images: Vec<(Vec<u32>, Vec<pet::SpriteGpu>)> = (0..16)
+                    .map(|i| {
+                        f.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                        (f.sur.clone(), f.sprites.clone())
+                    })
+                    .collect();
+                images
+            };
+            let (peintes, listes) = (faire(true), faire(false));
+            SPRITES_DANS_SUR.store(false, Ordering::Relaxed);
+            for ((attendu, _), (sur, liste)) in peintes.iter().zip(&listes) {
+                for sp in liste {
+                    match sp.image {
+                        pet::ImageSprite::Libre(.., 0) => libres += 1,
+                        pet::ImageSprite::Case(..) => cases += 1,
+                        _ => {}
+                    }
+                }
+                let mut pose = sur.clone();
+                poser_liste(&mut pose, w as usize, h as usize, liste);
+                for (&a, &b) in attendu.iter().zip(&pose) {
+                    let d = (0..4).map(|k| ((a >> (8 * k)) & 255).abs_diff((b >> (8 * k)) & 255)).max().unwrap_or(0);
+                    ecart_max = ecart_max.max(d);
+                    au_dela += (d > 3) as usize;
+                }
+            }
+        }
+        println!("cases {cases}, saisis {libres}, écart max {ecart_max}, pixels au-delà de 3 : {au_dela}");
+        assert!(cases > 0 && libres > 0, "la liste n'a pas montré de cases ({cases}) ou de saisis ({libres}) : le test serait creux");
+        assert_eq!(au_dela, 0, "écart max {ecart_max}");
+    }
+
     #[test]
     fn rien_ne_reste_ou_il_etait() {
         use crate::scene::{Image, Scene};

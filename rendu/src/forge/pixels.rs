@@ -226,21 +226,33 @@ pub fn to_cells(g: &Grille, palette: &Palette, x0: i32, x1: i32, mut lumiere: Op
                     words[i + 2] = bot.unwrap_or(DEFAUT);
                 }
             }
-            if let Some(o) = g.sur.get(&cellule(x, r)) {
-                if o.sous == g.sous(x, r) {
-                    words[i] = match o.sorte {
-                        Sorte::Points => 0x2800 + o.bits,
-                        Sorte::Quarts => QUARTS.get(o.bits as usize).map_or(0x20, |&c| c as u32),
-                        Sorte::Glyphe => o.bits,
-                    };
-                    words[i + 1] = colour(x, 2 * r, o.c).unwrap_or(DEFAUT);
-                    words[i + 2] = colour(x, 2 * r, o.fond).unwrap_or(DEFAUT);
-                }
-            }
             i += 3;
         }
     }
+    // les surimpressions ensuite, chacune sur sa cellule : une poignée, au lieu d'une recherche par cellule
+    // (CHANTIER_DIORAMA_GPU.md, étape 2)
+    for (&k, o) in &g.sur {
+        let (x, r) = (k.rem_euclid(4096), k.div_euclid(4096));
+        if x < x0 || x >= x1 || r < 0 || r >= rows || o.sous != g.sous(x, r) {
+            continue;
+        }
+        let i = ((r * w + x - x0) * 3) as usize;
+        words[i] = match o.sorte {
+            Sorte::Points => 0x2800 + o.bits,
+            Sorte::Quarts => QUARTS.get(o.bits as usize).map_or(0x20, |&c| c as u32),
+            Sorte::Glyphe => o.bits,
+        };
+        words[i + 1] = colour(x, 2 * r, o.c).unwrap_or(DEFAUT);
+        words[i + 2] = colour(x, 2 * r, o.fond).unwrap_or(DEFAUT);
+    }
     words
+}
+
+/// Aucune lettre colorée ni surimpression dans les colonnes `x0..x1` : leurs cellules sont toutes vides, si la
+/// lumière laisse transparent ce qui n'a pas de couleur (l'intérieur fin).
+pub fn colonnes_vides(g: &Grille, palette: &Palette, x0: i32, x1: i32) -> bool {
+    let sans = |x: i32| (0..g.h).all(|y| palette.get(g.at(x, y) as usize).copied().flatten().is_none());
+    (x0..x1).all(sans) && !g.sur.keys().any(|&k| (x0..x1).contains(&k.rem_euclid(4096)))
 }
 
 #[cfg(test)]
