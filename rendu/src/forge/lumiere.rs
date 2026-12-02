@@ -131,12 +131,41 @@ struct Lampe {
     halo: (f64, f64),
 }
 
+/// Ce qui se tient entre la lampe et ce pixel : on va de lui vers elle, pixel par pixel.
+fn cache(ombre: &[bool], l: &Lampe, x: i32, y: i32) -> bool {
+    let (dx, dy) = (l.x - x as f64, l.y - y as f64);
+    let n = dx.abs().max(dy.abs()).ceil() as i32;
+    (1..n).any(|s| {
+        let t = s as f64 / n as f64;
+        let (qx, qy) = ((x as f64 + dx * t).round() as i32, (y as f64 + dy * t).round() as i32);
+        (0..YARD).contains(&qx) && (0..SH).contains(&qy) && ombre[(qy * YARD + qx) as usize]
+    })
+}
+
 /// Comment la lumière d'une lampe tombe sur la pièce, avant sa puissance : calculé une fois
-/// par lampe, puisqu'aucune ne bouge ; seul son éclat change d'une image à l'autre.
+/// par lampe, puisqu'aucune ne bouge ; seul son éclat change d'une image à l'autre. Et, par lampe et par
+/// masque de ce qui arrête la lumière, les pixels qu'elle n'atteint pas (CHANTIER_DIORAMA_GPU.md, étape 3) : le
+/// masque ne change que quand quelqu'un bouge dans la pièce, et chaque pixel cherchait son ombre pas à pas vers
+/// chaque lampe à chaque tic (`image:grille`, 0,15 ms).
 #[derive(Default)]
-pub struct Chutes(HashMap<[u64; 5], Vec<f64>>);
+pub struct Chutes(HashMap<[u64; 5], Vec<f64>>, HashMap<([u64; 5], u64), Vec<bool>>);
 
 impl Chutes {
+    /// Les pixels où la lampe `l` est cachée par `ombre` (dont le condensé est `empreinte`), là où elle tombe.
+    fn cachee(&mut self, l: &Lampe, ombre: &[bool], empreinte: u64) {
+        let key = [l.x.to_bits(), l.y.to_bits(), l.reach.to_bits(), l.up.to_bits(), l.down.to_bits()];
+        if self.1.contains_key(&(key, empreinte)) {
+            return;
+        }
+        let map = self.0.get(&key).map_or(&[][..], |v| &v[..]);
+        let v = (0..(YARD * SH) as usize).map(|i| map.get(i).is_some_and(|&m| m > 0.0) && cache(ombre, l, i as i32 % YARD, i as i32 / YARD)).collect();
+        // quelques lampes, quelques places de ceux qui bougent : au-delà, la pièce a changé
+        if self.1.len() >= 96 {
+            self.1.clear();
+        }
+        self.1.insert((key, empreinte), v);
+    }
+
     fn de(&mut self, l: &Lampe) -> &[f64] {
         let key = [l.x.to_bits(), l.y.to_bits(), l.reach.to_bits(), l.up.to_bits(), l.down.to_bits()];
         self.0.entry(key).or_insert_with(|| {
@@ -188,7 +217,8 @@ fn model_of(actor: &Grille, w: &Monde, p: &Pose) -> Vec<f32> {
 }
 
 pub struct LumiereForge<'a> {
-    lamps: Vec<(Lampe, &'a [f64])>,
+    /// chaque lampe, comment elle tombe, et où elle est cachée
+    lamps: Vec<(Lampe, &'a [f64], &'a [bool])>,
     amb: [f64; 3],
     actor: &'a Grille,
     shade: Vec<f32>,
@@ -403,16 +433,23 @@ impl<'a> LumiereForge<'a> {
                 halo: (0.0, 0.0),
             });
         }
-        // les cartes de chute d'abord (elles empruntent le cache), puis la liste
+        // les cartes de chute et d'ombre d'abord (elles empruntent le cache), puis la liste
+        let empreinte = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ombre.hash(&mut h);
+            h.finish()
+        };
         for l in &lamps {
             chutes.de(l);
+            chutes.cachee(l, &ombre, empreinte);
         }
         let chutes: &'a Chutes = chutes;
         let lamps = lamps
             .into_iter()
             .map(|l| {
                 let key = [l.x.to_bits(), l.y.to_bits(), l.reach.to_bits(), l.up.to_bits(), l.down.to_bits()];
-                (l, chutes.0.get(&key).map_or(&[][..], |v| &v[..]))
+                (l, chutes.0.get(&key).map_or(&[][..], |v| &v[..]), chutes.1.get(&(key, empreinte)).map_or(&[][..], |v| &v[..]))
             })
             .collect();
         let jour = (daylight > 0.0).then_some((sky, daylight));
@@ -457,8 +494,8 @@ impl<'a> LumiereForge<'a> {
     pub fn lueurs(&self) -> Vec<Lueur> {
         self.lamps
             .iter()
-            .filter(|(l, _)| l.halo.0 > 0.0 && l.power > 0.0)
-            .map(|(l, _)| Lueur { x: l.x as f32, y: l.y as f32, portee: l.halo.0 as f32, haut: l.up as f32, rgb: l.rgb.map(|c| c as f32), eclat: (l.power * l.halo.1).min(ECLAT_MAX) as f32 })
+            .filter(|(l, _, _)| l.halo.0 > 0.0 && l.power > 0.0)
+            .map(|(l, _, _)| Lueur { x: l.x as f32, y: l.y as f32, portee: l.halo.0 as f32, haut: l.up as f32, rgb: l.rgb.map(|c| c as f32), eclat: (l.power * l.halo.1).min(ECLAT_MAX) as f32 })
             .collect()
     }
 
@@ -467,27 +504,16 @@ impl<'a> LumiereForge<'a> {
         self.jour.map(|(c, f)| (c.map(|v| v as f32), f as f32))
     }
 
-    /// Ce qui se tient entre la lampe et ce pixel : on va de lui vers elle, pixel par pixel.
-    fn cache(&self, l: &Lampe, x: i32, y: i32) -> bool {
-        let (dx, dy) = (l.x - x as f64, l.y - y as f64);
-        let n = dx.abs().max(dy.abs()).ceil() as i32;
-        (1..n).any(|s| {
-            let t = s as f64 / n as f64;
-            let (qx, qy) = ((x as f64 + dx * t).round() as i32, (y as f64 + dy * t).round() as i32);
-            (0..YARD).contains(&qx) && (0..SH).contains(&qy) && self.ombre[(qy * YARD + qx) as usize]
-        })
-    }
-
     /// Ce que les lampes posent sur ce pixel, chacune gardée à OMBRE derrière ce qui l'arrête.
     fn gather_ombre(&self, x: i32, y: i32) -> [f64; 3] {
         let i = (y * YARD + x) as usize;
         let mut k = [0.0; 3];
-        for (l, map) in &self.lamps {
+        for (l, map, cachee) in &self.lamps {
             let mut f = map.get(i).copied().unwrap_or(0.0) * l.power;
             if f <= 0.0 {
                 continue;
             }
-            if self.cache(l, x, y) {
+            if cachee.get(i).copied().unwrap_or(false) {
                 f *= OMBRE;
             }
             k[0] += f * l.rgb[0];
@@ -506,7 +532,7 @@ impl<'a> LumiereForge<'a> {
     fn gather(&self, x: i32, y: i32) -> [f64; 3] {
         let i = (y * YARD + x) as usize;
         let mut k = [0.0; 3];
-        for (l, map) in &self.lamps {
+        for (l, map, _) in &self.lamps {
             let f = map.get(i).copied().unwrap_or(0.0) * l.power;
             k[0] += f * l.rgb[0];
             k[1] += f * l.rgb[1];
