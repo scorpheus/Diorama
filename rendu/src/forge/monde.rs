@@ -81,7 +81,7 @@ impl<'de> Deserialize<'de> for Lettre {
 
 /// Un aide pour un sous-agent : `seed` fixe son pas et son chemin, `colour` sa couleur,
 /// `age` les tics depuis son arrivée, `leaving` ceux depuis la fin de son travail.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Petit {
     pub seed: i64,
     pub colour: Lettre,
@@ -90,7 +90,7 @@ pub struct Petit {
 }
 
 /// Un personnage en visite : où il se tient (comme World.x), son allure, son propre temps.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Invite {
     pub x: i32,
     pub walking: bool,
@@ -105,14 +105,14 @@ pub struct Invite {
     pub perso: Option<Perso>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Banniere {
     pub cloth: Lettre,
     pub emblem: Lettre,
     pub bits: u32,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Chat {
     pub mode: ModeChat,
     pub x: i32,
@@ -121,13 +121,13 @@ pub struct Chat {
     pub step: Option<i64>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Don {
     pub kind: Cadeau,
     pub age: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Messager {
     pub kind: Nouvelle,
     pub age: i64,
@@ -153,20 +153,20 @@ pub struct RatRod {
     pub attend: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Rare {
     pub kind: Rarete,
     pub age: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SpectacleRhum {
     pub kind: FeteRhum,
     pub age: i64,
 }
 
 /// Ce que fait le personnage du travail, quoi qu'on dessine.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Monde {
     pub flavor: Saveur,
