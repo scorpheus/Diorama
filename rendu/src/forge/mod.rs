@@ -217,7 +217,25 @@ pub const COUCHES: [&str; 8] = ["forge:image", "forge:cellules", "forge:interieu
 /// Le temps passé dans chaque couche depuis le lancement, en ns : Völund le montre dans `ctl compteurs`.
 pub static TEMPS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
-struct Chrono(usize, std::time::Instant);
+struct Chrono(usize, std::time::Instant, #[allow(dead_code)] Zone);
+
+/// Un profileur branché par l'appli qui compile la forge (Völund : Tracy, CHANTIER_DIORAMA_GPU.md) : `profil` ouvre une
+/// zone de sa frise, fermée en tombant. Sans profileur, une lecture atomique et rien d'autre.
+static ZONES: std::sync::OnceLock<fn(&'static str) -> Box<dyn std::any::Any>> = std::sync::OnceLock::new();
+
+/// Branche le profileur de l'appli : `ouvrir` rend la zone ouverte, qui se ferme quand elle tombe.
+#[allow(dead_code)]
+pub fn brancher_zones(ouvrir: fn(&'static str) -> Box<dyn std::any::Any>) {
+    let _ = ZONES.set(ouvrir);
+}
+
+/// Une zone de la frise du profileur, s'il y en a un.
+pub struct Zone(#[allow(dead_code)] Option<Box<dyn std::any::Any>>);
+
+#[inline]
+pub fn profil(nom: &'static str) -> Zone {
+    Zone(ZONES.get().map(|f| f(nom)))
+}
 
 impl Drop for Chrono {
     fn drop(&mut self) {
@@ -226,7 +244,7 @@ impl Drop for Chrono {
 }
 
 fn chrono(couche: usize) -> Chrono {
-    Chrono(couche, std::time::Instant::now())
+    Chrono(couche, std::time::Instant::now(), profil(COUCHES[couche]))
 }
 
 /// Le temps passé dans chaque couche, en µs.
@@ -305,7 +323,9 @@ impl Forge {
         self.ctx.louveteaux.borrow_mut().clear();
         self.ctx.chouettes.borrow_mut().clear();
         self.ctx.cadeaux.borrow_mut().clear();
+        let _z = profil("image:compose");
         let scene = compose(&mut self.ctx, &mut self.cour, &p, world, tick, false, width);
+        drop(_z);
         self.louveteaux = self.ctx.louveteaux.borrow_mut().drain(..).map(|c| (c, None)).collect();
         self.chouettes = self.ctx.chouettes.borrow_mut().drain(..).map(|c| (c, None)).collect();
         self.cadeaux = self.ctx.cadeaux.borrow_mut().drain(..).map(|c| (c, None)).collect();
@@ -356,12 +376,19 @@ impl Forge {
         if !lit {
             return (vides_avant(pixels::to_cells(&scene, &accessoires::PALETTE, debut, fin, None), debut - x0, fin - debut), acteurs, coup);
         }
+        let _z = profil("image:dehors");
         let actor = if pet { pixels::Grille::new(SW, SH) } else { compose(&mut self.ctx, &mut self.cour, &p, world, tick, true, SW) };
         let dehors = self.cour.outdoors(world, activity == Activite::Running, YARD, width);
+        drop(_z);
         // ce qui porte une ombre : l'enclume et ce qui pose dessus, et ceux qui se tiennent dans la pièce
         let corps: Vec<f32> = acteurs.iter().map(|a| a.x).collect();
+        let _z = profil("image:ombres");
         let ombre = lumiere::ombres(&scene, &actor, &corps, &p, interieur_fin);
+        drop(_z);
+        let _z = profil("image:lumiere");
         let mut lumiere = lumiere::LumiereForge::new(&mut self.chutes, &p, world, tick, &actor, &dehors, ombre, interieur_fin);
+        drop(_z);
+        let _z = profil("image:grille");
         // chez Galadriel, son belvédère couvre la forge : pas de foyer à faire luire
         if !(gala && pet) {
             self.lueurs = lumiere.lueurs();
@@ -370,6 +397,8 @@ impl Forge {
                 self.grille_lumiere = Some(lumiere.grille());
             }
         }
+        drop(_z);
+        let _z = profil("image:eclairages");
         let (ciel, porte) = cour::lumiere_dehors(world);
         for a in &mut acteurs {
             let mut e = lumiere.eclairage(a.x as i32 - 15, 0, 30, SH);
@@ -406,6 +435,8 @@ impl Forge {
             dehors_au_ciel(&mut l, ciel, porte, Perso::Scorpheus);
             *e = Some(l);
         }
+        drop(_z);
+        let _z = profil("image:to_cells");
         (vides_avant(pixels::to_cells(&scene, &accessoires::PALETTE, debut, fin, Some(&mut lumiere)), debut - x0, fin - debut), acteurs, coup)
     }
 }
@@ -929,28 +960,41 @@ impl crate::scene::Scene for SceneForge {
         let fete = monde.fete();
         let forge = &self.forge;
         let peindre_sprites = |px: &mut [u32]| -> Vec<(i32, i32, i32, i32)> {
+            let _z = profil("sprites:jauges");
             let mut peints: Vec<_> = jauges::peindre(px, w, h, cw, ch, &monde).into_iter().collect();
+            drop(_z);
             // le cadeau des agents, dans l'herbe
+            let _z = profil("sprites:cadeaux");
             for (c, e) in &forge.cadeaux {
                 peints.extend(cadeau::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
             }
+            drop(_z);
             // la panthère, au pixel d'art, derrière lui et ses invités
             if let Some((cat, e)) = &forge.chat {
+                let _z = profil("sprites:chat");
                 peints.extend(chat::peindre(cat, e.as_ref(), px, w, h, x0, cw, ch));
             }
             // les louveteaux, au pixel d'art comme elle, et leur coin de cour derrière eux
+            let _z = profil("sprites:louveteaux");
             if let Some((s, e)) = &forge.coin {
                 peints.extend(louveteau::peindre_coin(*s, SH, monde.clock, e.as_ref(), px, w, h, x0, cw, ch));
             }
             for (c, e) in &forge.louveteaux {
                 peints.extend(louveteau::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
             }
+            drop(_z);
+            let _z = profil("sprites:acteurs");
             peints.extend(acteurs.iter().filter_map(|a| pet::peindre(a, px, w, h, x0, cw, ch)));
+            drop(_z);
             // les chouettes messagères, au-dessus de tout le monde
+            let _z = profil("sprites:chouettes");
             for (c, e) in &forge.chouettes {
                 peints.extend(chouette::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
             }
+            drop(_z);
+            let _z = profil("sprites:chapeaux");
             peints.extend(acteurs.iter().filter_map(|a| interieur::peindre_chapeau_acteur(a, fete, px, w, h, x0, cw, ch)));
+            drop(_z);
             peints
         };
         let plat = !couches || !self.gpu || VERIFIER.load(Ordering::Relaxed);
@@ -967,10 +1011,13 @@ impl crate::scene::Scene for SceneForge {
                 self.sur_rects.clear();
             }
             self.sur_sales.clear();
+            let _z = profil("sprites:effacer");
             for r in std::mem::take(&mut self.sur_rects) {
                 effacer(&mut sur, w, h, r);
                 self.sur_sales.push(r);
             }
+            drop(_z);
+            let _z = profil("sprites:details");
             let mut rects = Vec::new();
             if self.interieur.place.is_some() {
                 for &(i, c) in &self.interieur.details {
@@ -980,6 +1027,8 @@ impl crate::scene::Scene for SceneForge {
                     }
                 }
             }
+            drop(_z);
+            let _z = profil("sprites:fonds");
             let mut fonds = Vec::new();
             if monde.gauges == Some(true) {
                 fonds.push((((YARD - x0) * cw).max(0), h as i32 - ch - 3, w as i32, h as i32));
@@ -993,11 +1042,13 @@ impl crate::scene::Scene for SceneForge {
                     rects.push((l, t, r, b));
                 }
             }
+            drop(_z);
             rects.extend(peindre_sprites(&mut sur));
             self.sur_sales.extend(&rects);
             self.sur_rects = rects;
             self.sur = sur;
             // la gerbe, à ajouter
+            let _z = profil("sprites:gerbe");
             let mut ajout = std::mem::take(&mut self.ajout);
             if ajout.len() != w * h {
                 ajout = vec![0; w * h];
@@ -1012,6 +1063,7 @@ impl crate::scene::Scene for SceneForge {
             self.ajout_sales.extend(&rects);
             self.ajout_rects = rects;
             self.ajout = ajout;
+            drop(_z);
         }
         // chez Galadriel, ce qui passe devant elle
         if gala {
