@@ -502,13 +502,18 @@ fn saisir(h: usize, x0: i32, cw: i32, gx: i32, large: i32, peindre: impl FnOnce(
 #[allow(clippy::too_many_arguments)]
 fn sprites_gpu(forge: &Forge, acteurs: &[pet::Acteur], fete: Option<monde::Fete>, monde: &Monde, h: usize, x0: i32, cw: i32, ch: i32) -> Vec<pet::SpriteGpu> {
     let mut l = Vec::new();
+    let _z = profil("sp:cadeaux");
     for (c, e) in &forge.cadeaux {
         let (x, _, large, _) = cadeau::emprise(c);
         l.extend(saisir(h, x0, cw, x, large, |px, w, g| cadeau::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
     }
+    drop(_z);
+    let _z = profil("sp:chat");
     if let Some((cat, e)) = &forge.chat {
         l.extend(chat::sprite(cat, e.as_ref(), x0, cw, ch));
     }
+    drop(_z);
+    let _z = profil("sp:louveteaux");
     if let Some((s, e)) = &forge.coin {
         let (x, _, large, _) = louveteau::emprise_coin(*s, SH);
         l.extend(saisir(h, x0, cw, x, large, |px, w, g| louveteau::peindre_coin(*s, SH, monde.clock, e.as_ref(), px, w, h, g, cw, ch)));
@@ -517,11 +522,17 @@ fn sprites_gpu(forge: &Forge, acteurs: &[pet::Acteur], fete: Option<monde::Fete>
         let (x, _, large, _) = louveteau::emprise(c);
         l.extend(saisir(h, x0, cw, x, large, |px, w, g| louveteau::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
     }
+    drop(_z);
+    let _z = profil("sp:acteurs");
     l.extend(acteurs.iter().filter_map(|a| pet::sprite(a, x0, cw, ch)));
+    drop(_z);
+    let _z = profil("sp:chouettes");
     for (c, e) in &forge.chouettes {
         let (x, _, large, _) = chouette::emprise(c);
         l.extend(saisir(h, x0, cw, x, large, |px, w, g| chouette::peindre(c, e.as_ref(), px, w, h, g, cw, ch)));
     }
+    drop(_z);
+    let _z = profil("sp:chapeaux");
     if fete.is_some() {
         for a in acteurs {
             l.extend(saisir(h, x0, cw, a.x as i32 - 15, 30, |px, w, g| interieur::peindre_chapeau_acteur(a, fete, px, w, h, g, cw, ch)));
@@ -1464,6 +1475,59 @@ mod tests {
                     let o = |v: f32, k: u32| ((v + canal(*d, k) * (1.0 - a)) * 255.0).round().clamp(0.0, 255.0) as u32;
                     *d = o(a, 24) << 24 | o(c[0], 16) << 16 | o(c[1], 8) << 8 | o(c[2], 0);
                 }
+            }
+        }
+    }
+
+    /// Le banc des zones sans l'appli (CHANTIER_DIORAMA_GPU.md, étape 3) : la forge faite pour le GPU, à la taille de
+    /// la scène du banc de Völund, 300 images à la cadence, le temps de chaque zone `profil` (zones imbriquées
+    /// comprises) par image. Plus rapide à relancer qu'une capture Tracy pour chercher où va le temps d'un peintre.
+    /// `cargo test --release banc_zones_gpu -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn banc_zones_gpu() {
+        use crate::scene::{Image, Scene};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        static T: Mutex<Option<HashMap<&'static str, (u64, u64)>>> = Mutex::new(None);
+        struct Garde(&'static str, std::time::Instant);
+        impl Drop for Garde {
+            fn drop(&mut self) {
+                let mut t = T.lock().unwrap();
+                let e = t.get_or_insert_with(HashMap::new).entry(self.0).or_default();
+                e.0 += self.1.elapsed().as_nanos() as u64;
+                e.1 += 1;
+            }
+        }
+        let _ = ZONES.set(|nom| Box::new(Garde(nom, std::time::Instant::now())));
+        // la scène de l'appli au banc page_cpu : 1782 × 320 pixels, cellules de 12 × 20
+        let (cw, ch) = (12u32, 20u32);
+        let (w, h) = (148 * cw, atelier::ROWS as u32 * ch);
+        for (nom, heure, mois) in [("midi d'octobre", 14.0, 10), ("nuit de juillet", 22.5, 7)] {
+            let mut f = SceneForge::new();
+            f.gpu = true;
+            let mut e = Etat::lire(LIGNE).unwrap();
+            (e.monde.month, e.monde.hour) = (mois, heure);
+            e.activite = Activite::Idle;
+            f.recevoir(e);
+            let mut px = vec![0u32; (w * h) as usize];
+            // une longue chauffe : les poses du chat et les caches des peintres en régime établi
+            for i in 0..2000 {
+                f.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+            }
+            *T.lock().unwrap() = None;
+            let n = 300;
+            let d = std::time::Instant::now();
+            for _ in 0..n {
+                f.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, false);
+            }
+            let total = d.elapsed().as_secs_f64() * 1e6 / n as f64;
+            let t = T.lock().unwrap().take().unwrap_or_default();
+            let mut v: Vec<_> = t.into_iter().collect();
+            v.sort_by_key(|(_, (ns, _))| std::cmp::Reverse(*ns));
+            println!("== {nom} : {total:.0} µs par image (peindre entier)");
+            for (z, (ns, k)) in v.iter().take(40) {
+                println!("  {z:28} {:7.1} µs  x{:.1}", *ns as f64 / 1000.0 / n as f64, *k as f64 / n as f64);
             }
         }
     }

@@ -231,8 +231,10 @@ fn pose(cat: &Chat, cw: i32, ch: i32) -> Arc<Pose> {
         return p;
     }
     let p = Arc::new(faire_pose(cat, cw, ch, pas, ondule, souffle, cle));
+    // toutes les poses tiennent : endormi, 17 souffles × 13 « z » ; éveillé, 2 sens × 5 pas × 17 ondulations (à 64, le
+    // cache se vidait en boucle et la pose se refaisait à chaque tic, 87 µs ; CHANTIER_DIORAMA_GPU.md, étape 3)
     if let Ok(mut m) = poses.lock() {
-        if m.len() >= 64 {
+        if m.len() >= 512 {
             m.clear();
         }
         m.insert(cle, p.clone());
