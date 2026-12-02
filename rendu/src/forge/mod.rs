@@ -344,8 +344,10 @@ impl Forge {
         self.chat = if pet && !gala { world.cat.clone().map(|c| (c, None)) } else { None };
         let (x0, x1) = crop(c);
         let width = if x1 == SW { SW + extra.clamp(0, GROW) } else { SW };
+        let _z = profil("image:pose");
         let p = poses::pose_of(activity, tick, world);
         self.pose = Some(p);
+        drop(_z);
         self.ctx.louveteaux.borrow_mut().clear();
         self.ctx.chouettes.borrow_mut().clear();
         self.ctx.cadeaux.borrow_mut().clear();
@@ -372,6 +374,7 @@ impl Forge {
             let (rangee, image) = pet::moment(a, t, w);
             pet::Acteur { rangee, image, x: (x + 8) as f32 + pet::decalage(a, w), y: SH as f32, eclairage: None, cape: w.cape[1].0, accessoire: w.accessory, perso: Perso::Scorpheus }
         };
+        let _z = profil("image:acteurs");
         let mut acteurs: Vec<pet::Acteur> = Vec::new();
         if pet {
             // la session qui montre la Route du Rhum : lui en ciré jaune, ses invités dans leurs capes
@@ -396,6 +399,7 @@ impl Forge {
             }
             acteurs.extend(invites);
         }
+        drop(_z);
         // chez Galadriel, le belvédère se peint au vrai pixel sur les colonnes de la forge : ses
         // cellules restent vides, ni dessinées ni éclairées
         let debut = if gala && pet { x0.max(belvedere::FIN).min(fin) } else { x0 };

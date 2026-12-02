@@ -231,6 +231,8 @@ pub struct LumiereForge<'a> {
     jour: Option<([f64; 3], f64)>,
     /// la pièce est peinte au pixel fin par `interieur.rs` sous les cellules vides
     interieur_fin: bool,
+    /// ce que les lampes posent sur chaque pixel de la pièce, avec leurs ombres et sans (`sommes`)
+    sommes: std::cell::OnceCell<(Vec<[f64; 3]>, Vec<[f64; 3]>)>,
 }
 
 /// La part de sa lumière qu'une lampe garde derrière ce qui l'arrête : l'ombre n'est jamais noire, la pièce
@@ -454,7 +456,7 @@ impl<'a> LumiereForge<'a> {
             .collect();
         let jour = (daylight > 0.0).then_some((sky, daylight));
         let relief = relief(&ombre);
-        LumiereForge { lamps, amb, actor, shade: model_of(actor, w, p), dehors, ombre, relief, jour, interieur_fin }
+        LumiereForge { lamps, amb, actor, shade: model_of(actor, w, p), dehors, ombre, relief, jour, interieur_fin, sommes: std::cell::OnceCell::new() }
     }
 
     /// Carte d'éclairage complète (`YARD × SH`) pour `interieur.rs`.
@@ -504,8 +506,78 @@ impl<'a> LumiereForge<'a> {
         self.jour.map(|(c, f)| (c.map(|v| v as f32), f as f32))
     }
 
+    /// Ce que les lampes posent sur chaque pixel de la pièce, avec leurs ombres (`gather_ombre`) et sans (`gather`),
+    /// fait une fois, lampe après lampe sur toute la pièce (CHANTIER_DIORAMA_GPU.md, étape 5) : pour chaque pixel les
+    /// mêmes termes ajoutés dans le même ordre, les mêmes bits ; une lampe qui ne tombe pas sur un pixel y ajoute zéro.
+    fn sommes(&self) -> &(Vec<[f64; 3]>, Vec<[f64; 3]>) {
+        self.sommes.get_or_init(|| {
+            let n = (YARD * SH) as usize;
+            let (mut ko, mut kp) = (vec![[0.0f64; 3]; n], vec![[0.0f64; 3]; n]);
+            for (l, map, cachee) in &self.lamps {
+                if map.len() < n {
+                    continue;
+                }
+                let (p, rgb) = (l.power, l.rgb);
+                // éteinte, elle n'ajoute que des zéros
+                if p <= 0.0 {
+                    continue;
+                }
+                // le rectangle où elle tombe (`Chutes::de` : nulle au-delà de sa portée), un pixel de marge ; ailleurs elle
+                // n'ajouterait que des zéros
+                let (xa, xb, ya, yb) = if l.up > 0.0 && l.down > 0.0 {
+                    (
+                        ((l.x - l.reach).floor() as i32 - 1).clamp(0, YARD) as usize,
+                        ((l.x + l.reach).ceil() as i32 + 2).clamp(0, YARD) as usize,
+                        ((l.y - l.reach / l.up).floor() as i32 - 1).clamp(0, SH) as usize,
+                        ((l.y + l.reach / l.down).ceil() as i32 + 2).clamp(0, SH) as usize,
+                    )
+                } else {
+                    // sans pente, on ne sait pas où elle tombe : partout
+                    (0, YARD as usize, 0, SH as usize)
+                };
+                let cachee = if cachee.len() >= n { Some(cachee) } else { None };
+                for y in ya..yb {
+                    let (d, f_) = (y * YARD as usize + xa, y * YARD as usize + xb);
+                    if d >= f_ {
+                        continue;
+                    }
+                    let (o_, q_, m_) = (&mut ko[d..f_], &mut kp[d..f_], &map[d..f_]);
+                    match cachee {
+                        Some(c_) => {
+                            for (((o, q), &m), &c) in o_.iter_mut().zip(q_.iter_mut()).zip(m_).zip(&c_[d..f_]) {
+                                let f = m * p;
+                                let g = if c { f * OMBRE } else { f };
+                                o[0] += g * rgb[0];
+                                o[1] += g * rgb[1];
+                                o[2] += g * rgb[2];
+                                q[0] += f * rgb[0];
+                                q[1] += f * rgb[1];
+                                q[2] += f * rgb[2];
+                            }
+                        }
+                        None => {
+                            for ((o, q), &m) in o_.iter_mut().zip(q_.iter_mut()).zip(m_) {
+                                let f = m * p;
+                                o[0] += f * rgb[0];
+                                o[1] += f * rgb[1];
+                                o[2] += f * rgb[2];
+                                q[0] += f * rgb[0];
+                                q[1] += f * rgb[1];
+                                q[2] += f * rgb[2];
+                            }
+                        }
+                    }
+                }
+            }
+            (ko, kp)
+        })
+    }
+
     /// Ce que les lampes posent sur ce pixel, chacune gardée à OMBRE derrière ce qui l'arrête.
     fn gather_ombre(&self, x: i32, y: i32) -> [f64; 3] {
+        if (0..YARD).contains(&x) && (0..SH).contains(&y) {
+            return self.sommes().0[(y * YARD + x) as usize];
+        }
         let i = (y * YARD + x) as usize;
         let mut k = [0.0; 3];
         for (l, map, cachee) in &self.lamps {
@@ -530,6 +602,9 @@ impl<'a> LumiereForge<'a> {
 
     /// Ce que toutes les lampes posent sur un pixel de la pièce.
     fn gather(&self, x: i32, y: i32) -> [f64; 3] {
+        if (0..YARD).contains(&x) && (0..SH).contains(&y) {
+            return self.sommes().1[(y * YARD + x) as usize];
+        }
         let i = (y * YARD + x) as usize;
         let mut k = [0.0; 3];
         for (l, map, _) in &self.lamps {
