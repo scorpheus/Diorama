@@ -1509,6 +1509,8 @@ mod tests {
             let mut e = Etat::lire(LIGNE).unwrap();
             (e.monde.month, e.monde.hour) = (mois, heure);
             e.activite = Activite::Idle;
+            // la cour entière, moulin et puits compris : 148 colonnes
+            e.extra = 148 - SW;
             f.recevoir(e);
             let mut px = vec![0u32; (w * h) as usize];
             // une longue chauffe : les poses du chat et les caches des peintres en régime établi

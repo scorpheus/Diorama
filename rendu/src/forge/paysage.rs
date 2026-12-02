@@ -2434,6 +2434,7 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
     let tour = if hiver { 0.4 } else { temps * if travail { 0.22 } else { 0.09 } };
     let pas = cour::STEP as f32;
     let lit = |k: u32| sky.lit(hex(k), 0.0);
+    let _z = super::profil("moulin:table");
     // la roue, pixel par pixel dans son carré
     let (xa, xb) = (c.x(cx - r - 2.3).floor().max(0.0) as i32, (c.x(cx + r + 2.3).ceil() as i32).min(t.w as i32));
     let (ya, yb) = (c.y(cy - r - 2.3).floor().max(0.0) as i32, (c.y(cy + r + 2.3).ceil() as i32).min(t.h as i32));
@@ -2462,6 +2463,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
         }
         std::mem::take(&mut t.1)
     };
+    drop(_z);
+    let _z = super::profil("moulin:couleurs");
     // les couleurs de la roue sous la lumière de l'heure, faites une fois par image et non par pixel
     let l_1e1008 = lit(0x1e1008);
     let l_a8743e = lit(0xa8743e);
@@ -2489,6 +2492,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
         let couleurs = [l_1e1008, l_6a4228, l_9a6a38, l_3a2214, l_9aa0b0, l_c8ccd8, l_4a4e5c, l_4a2c16, l_7a4a24, l_a8743e, l_dff6ff, l_4fa8e6, l_8a5a2e, l_b07a40, l_b8844a, l_5a5e6a, l_f2f6fa];
         g.roue = Some(RoueGpu { xa, ya, w: largeur as i32, h: (yb - ya).max(0), cy, r, e, pas, tour, dir: dir_lum.signum(), hiver, demi: c.demi, couleurs });
     }
+    drop(_z);
+    let _z = super::profil("moulin:roue");
     // le banc des shaders : la roue seule sur un calque à part, pour la comparer au shader
     let reference = gpu.as_ref().is_some_and(|g| g.reference);
     let mut ref_px = if reference { vec![0u32; t.w * t.h] } else { Vec::new() };
@@ -2599,6 +2604,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
     if let Some(g) = gpu.as_mut().filter(|_| reference) {
         g.ref_px = ref_px;
     }
+    drop(_z);
+    let _z = super::profil("moulin:etang");
     // le bas de la roue dans l'étang
     let surface = 27.15;
     for y in (c.y(surface) as i32).max(ya)..yb {
@@ -2610,6 +2617,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
         }
     }
     roue.1 = table;
+    drop(_z);
+    let _z = super::profil("moulin:canal");
     // le canal de pierre taillée de l'aqueduc, son parapet moussu, son bec sculpté et l'eau qui court
     let (b0, b1) = (cx - 1.7, c.to + 1.0);
     t.poly(&[(c.x(b0), c.y(10.95)), (c.x(b1), c.y(10.95)), (c.x(b1), c.y(12.0)), (c.x(b0), c.y(12.0))], lit(0x746e82), 1.0);
@@ -2626,6 +2635,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
         ub += 2.2;
         kb += 1;
     }
+    drop(_z);
+    let _z = super::profil("moulin:eau");
     // bec gargouille de pierre à l'extrémité de l'aqueduc
     t.poly(&[(c.x(b0 - 0.65), c.y(10.85)), (c.x(b0 + 0.2), c.y(10.85)), (c.x(b0 + 0.2), c.y(11.75)), (c.x(b0 - 0.45), c.y(11.6))], lit(0x888298), 1.0);
     let (ya, yb) = (c.y(10.1) as i32, c.y(11.0) as i32);
@@ -2686,6 +2697,8 @@ fn moulin(t: &mut Toile, roue: &mut TableRoue, mut gpu: Option<&mut RoueSortie>,
             }
         }
     }
+    drop(_z);
+    let _z = super::profil("moulin:roseaux");
     // les roseaux, qui plient au vent ; leurs têtes brunes
     for (rx, haut) in [(-11.0f32, 4.0f32), (-13.0, 3.0), (-7.0, 2.2), (-12.2, 2.6), (-6.2, 1.6)] {
         let base = if rx > -8.0 { SOL + 0.9 } else { SOL };

@@ -1981,6 +1981,7 @@ fn pi_r(r: f32) -> f32 {
 fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
     let feu = if w.exhausted { 0 } else { p.fire.clamp(0, 4) };
 
+    let _z = super::profil("foyer:runes");
     // 1. Quatre runes angulaires de Khazad-dûm gravées dans le linteau (`0..=4` allumées selon `feu`) : des
     // glyphes à hampe et branches obliques, à la manière des Cirth, jamais des croix
     const RUNES: [[&str; 5]; 4] = [
@@ -2008,6 +2009,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:rondins");
     // 2. Réserve hebdomadaire de bûches (`world.fuel7d`, `0..=10`) : des rondins vus en bout, empilés en pyramide sur
     // une planche à consoles de fer scellée à gauche de la hotte
     let pile = match w.fuel7d {
@@ -2048,6 +2051,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:brique");
     // 3. L'âtre (`world.fuel5h`, `0..=8` bûches) : la brique qui rougit, les flammes qui montent DERRIÈRE les bûches
     // couchées (le bois se découpe en sombre sur le feu), le lit de braises dessous
     let logs = match w.fuel5h {
@@ -2074,6 +2079,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:flammes");
     // les langues de flamme : cinq fuseaux qui s'effilent et ondulent, plus hauts au centre ; le cœur blanc-or, puis
     // l'or, l'orange et un liseré vermeil au bord
     if feu > 0 {
@@ -2136,6 +2143,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:braises");
     // le lit de braises
     for ax in mx0..mx1 {
         for (k, ay) in [my_sol, my_sol + 1].into_iter().enumerate() {
@@ -2150,6 +2159,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:buches");
     // les bûches : deux couchées au fond, puis d'autres croisées en tipi par-dessus (dans l'ordre où elles brûlent : les
     // dernières de la liste partent les premières) ; écorce sombre cernée, bout coupé clair, braises sur le dessus
     const BUCHES: [(i32, i32, i32, i32); 8] = [
@@ -2195,6 +2206,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:escarbilles");
     // Escarbilles montantes quand le foyer rugit (`p.embers`)
     if p.embers && feu > 0 {
         for i in 0..4i64 {
@@ -2207,6 +2220,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:fumee");
     // Volutes légères de fumée sous la hotte (`p.smoke_every`, quand la cheminée tire)
     if !w.exhausted && p.smoke_every > 0 {
         for k in 0..3i64 {
@@ -2219,6 +2234,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         }
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:bouilloire");
     // 5. Bouilloire de cuivre qui mijote au bord de l'âtre (`w.tea`, hors gorgée)
     if w.tea && p.right != Droite::Tea {
         let (kx, ky) = (c.ax(11.4), c.ay(26.4));
@@ -2229,6 +2246,8 @@ fn peindre_foyer_et_soufflet(c: &mut Canevas, w: &Monde, p: &Pose, tick: i64) {
         c.poser(kx + 1, ky - 3 - vap, rgb(0xdce2ee), Mode::Sol);
     }
 
+    drop(_z);
+    let _z = super::profil("foyer:soufflet");
     // 6. Le soufflet, accroché au flanc du four, vu de face : une poire de chêne cernée de clous de laiton, sa soupape
     // de cuir au milieu, sa buse de laiton qui entre dans le four, sa poignée percée à droite ; le cuir plissé dépasse
     // dessous, épais quand il est plein d'air, mince quand Scorpheus l'écrase (`p.bellows`). Quand il le relâche, la
