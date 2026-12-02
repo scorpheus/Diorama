@@ -39,6 +39,62 @@ pub fn smooth(a: f32, b: f32, v: f32) -> f32 {
 thread_local! {
     static PALIERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static CALQUE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// l'adresse de la toile dont on suit les écritures (0 : aucune), et ses tuiles touchées : (largeur, tuiles par
+    /// rangée, rangées de tuiles, tuiles)
+    static SUIVIE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TOUCHEES: std::cell::RefCell<(usize, usize, usize, Vec<bool>)> = const { std::cell::RefCell::new((0, 0, 0, Vec::new())) };
+}
+
+/// Le côté d'une tuile suivie (`suivre`), en pixels de la toile.
+pub const TUILE_SUIVIE: usize = 16;
+
+/// Suit les écritures dans `px` (`w` × `h`) jusqu'à `fin_suivi` (CHANTIER_DIORAMA_GPU.md, étape 3) : chaque primitive qui
+/// y pose note les tuiles qu'elle touche, et ce qui écrit `px` en direct le note par `marquer`.
+pub fn suivre(px: &[u32], w: usize, h: usize) {
+    let (tx, ty) = (w.div_ceil(TUILE_SUIVIE), h.div_ceil(TUILE_SUIVIE));
+    TOUCHEES.with(|t| {
+        let mut t = t.borrow_mut();
+        (t.0, t.1, t.2) = (w, tx, ty);
+        t.3.clear();
+        t.3.resize(tx * ty, false);
+    });
+    SUIVIE.with(|s| s.set(px.as_ptr() as usize));
+}
+
+/// La fin du suivi : les tuiles par rangée, et les tuiles touchées.
+pub fn fin_suivi() -> (usize, Vec<bool>) {
+    SUIVIE.with(|s| s.set(0));
+    TOUCHEES.with(|t| {
+        let mut t = t.borrow_mut();
+        (t.1, std::mem::take(&mut t.3))
+    })
+}
+
+/// Note les pixels `x0..x1` × `y0..y1` de `px` comme touchés, si c'est la toile suivie.
+#[inline]
+pub fn marquer(px: &[u32], x0: i32, y0: i32, x1: i32, y1: i32) {
+    let s = SUIVIE.with(|s| s.get());
+    if s != 0 && s == px.as_ptr() as usize {
+        noter(x0, y0, x1, y1);
+    }
+}
+
+#[inline(never)]
+fn noter(x0: i32, y0: i32, x1: i32, y1: i32) {
+    TOUCHEES.with(|t| {
+        let mut t = t.borrow_mut();
+        let (w, tx, ty) = (t.0 as i32, t.1, t.2 as i32);
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(ty * TUILE_SUIVIE as i32));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let q = TUILE_SUIVIE as i32;
+        for j in y0 / q..=(y1 - 1) / q {
+            for i in x0 / q..=(x1 - 1) / q {
+                t.3[j as usize * tx + i as usize] = true;
+            }
+        }
+    });
 }
 
 /// Le dessin se fait sur un calque transparent, en couleurs prémultipliées (§15.144, étape 5) : ce qui est posé à
@@ -92,6 +148,7 @@ impl Toile<'_> {
         }
         let i = y as usize * self.w + x as usize;
         self.px[i] = if a >= 1.0 { pack(c) } else { meler(self.px[i], c, a) };
+        marquer(self.px, x, y, x + 1, y + 1);
     }
 
     /// Un polygone plein (pair-impair), bords lissés.
@@ -156,6 +213,7 @@ impl Toile<'_> {
             }
             // l'intérieur, couvert en entier : la couleur telle quelle ; les bords, mêlés
             let plein = pack(c);
+            marquer(self.px, xa + lo as i32, py, xa + hi as i32, py + 1);
             let ligne = &mut self.px[py as usize * self.w + xa as usize..][..wd];
             for (k, p) in cov[lo..hi].iter_mut().zip(&mut ligne[lo..hi]) {
                 if *k > 0.0 {

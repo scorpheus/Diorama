@@ -11,7 +11,7 @@
 use std::f32::consts::PI;
 
 use super::baie::Cadre;
-use super::trace::{calque, meler};
+use super::trace::{calque, fin_suivi, marquer, meler, suivre, TUILE_SUIVIE};
 use super::cour::{self, Plan};
 use super::monde::{Monde, Rarete, Saison};
 use super::pixels::hasard;
@@ -112,8 +112,21 @@ struct Chaine {
 
 /// Ce que la cour fine garde d'une image à l'autre : le fond immobile, ce qu'il laisse voir du ciel, et la clé qui dit
 /// quand le refaire.
+/// Le côté des tuiles suivies du calque `haut` (`trace::TUILE_SUIVIE`).
+#[allow(dead_code)]
+pub const TUILE_COUR: usize = TUILE_SUIVIE;
+
 #[derive(Default)]
 pub struct Paysage {
+    /// les tuiles de `haut` touchées au dernier tic (`trace::suivre`) : ailleurs il est déjà vide
+    haut_touchees: Option<(usize, Vec<bool>)>,
+    /// le tic où chaque tuile de `haut` a pu changer, et le tic en cours (CHANTIER_DIORAMA_GPU.md, étape 3) : Völund ne
+    /// compare que les tuiles plus jeunes que son dernier envoi
+    pub haut_tics: Vec<u64>,
+    pub haut_tic: u64,
+    pub haut_tx: usize,
+    /// pour l'essai : vider et comparer tout `haut` à chaque tic, comme avant le suivi
+    pub tout_refaire: bool,
     cle: Option<Vec<i64>>,
     fond: Vec<u32>,
     /// la part de ciel de chaque pixel du fond (255 : ciel seul) : les nuages et les étoiles passent derrière les monts
@@ -259,8 +272,34 @@ impl Paysage {
             self.balance = arbre_gpu(&c, &sky, plan, t);
             drop(_z);
             let _z = super::profil("cour:haut_vide");
-            self.haut.clear();
-            self.haut.resize(c.w * c.h, 0);
+            // vidé là seulement où le dernier tic a posé, par suites de tuiles de chaque rangée
+            let (tx, ty) = (c.w.div_ceil(TUILE_SUIVIE), c.h.div_ceil(TUILE_SUIVIE));
+            match self.haut_touchees.as_ref().filter(|(n, b)| !self.tout_refaire && self.haut.len() == c.w * c.h && *n == tx && b.len() == tx * ty) {
+                Some((_, b)) => {
+                    for j in 0..ty {
+                        let mut i = 0;
+                        while i < tx {
+                            if !b[j * tx + i] {
+                                i += 1;
+                                continue;
+                            }
+                            let d = i;
+                            while i < tx && b[j * tx + i] {
+                                i += 1;
+                            }
+                            let (x0, x1) = (d * TUILE_SUIVIE, (i * TUILE_SUIVIE).min(c.w));
+                            for y in j * TUILE_SUIVIE..((j + 1) * TUILE_SUIVIE).min(c.h) {
+                                self.haut[y * c.w + x0..y * c.w + x1].fill(0);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    self.haut.clear();
+                    self.haut.resize(c.w * c.h, 0);
+                    self.haut_touchees = None;
+                }
+            }
             drop(_z);
             // le fond reste immobile : ses masques pour les shaders, le ciel et les cascades en nombres
             if self.masques.len() != c.w * c.h {
@@ -343,8 +382,9 @@ impl Paysage {
             }
             let mut haut = std::mem::take(&mut self.haut);
             let mut toile = if coupee {
-                // ce qui passe devant l'arbre, sur son calque
+                // ce qui passe devant l'arbre, sur son calque, ses tuiles touchées suivies
                 calque(true);
+                suivre(&haut, c.w, c.h);
                 Toile { px: &mut haut, w: c.w, h: c.h }
             } else {
                 toile
@@ -386,6 +426,22 @@ impl Paysage {
                 drop(_z);
             }
             calque(false);
+            if coupee {
+                // les tuiles touchées à ce tic, et celles du tic d'avant (vidées) : elles ont pu changer
+                let (tx, bits) = fin_suivi();
+                self.haut_tic += 1;
+                if self.haut_tics.len() != bits.len() || self.haut_tx != tx {
+                    self.haut_tics = vec![self.haut_tic; bits.len()];
+                    self.haut_tx = tx;
+                }
+                let avant = self.haut_touchees.as_ref().map(|(_, b)| b);
+                for (k, &b) in bits.iter().enumerate() {
+                    if b || self.tout_refaire || avant.is_none_or(|a| a.get(k).copied().unwrap_or(true)) {
+                        self.haut_tics[k] = self.haut_tic;
+                    }
+                }
+                self.haut_touchees = Some((tx, bits));
+            }
             self.haut = haut;
         }
         paliers(0);
@@ -2189,6 +2245,7 @@ fn grappe(t: &mut Toile, cx: f32, cy: f32, r: f32, c: Rgb, graine: i64) {
     // par rangée, ce qui est sûrement dans le disque plein se remplit d'un trait, ce qui est sûrement hors du disque vide
     // ne se visite pas : à un centième de pixel des deux bords près, le tri de chaque pixel reste celui d'avant
     let (rp, rv) = (plein.sqrt(), vide.sqrt());
+    marquer(t.px, xa, ya, xb, yb);
     for y in ya..yb {
         let dy = y as f32 + 0.5 - cy;
         let ligne = &mut t.px[y as usize * t.w..][..t.w];
@@ -2832,6 +2889,7 @@ fn avant_toit(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
     let garde = ARDOISES.with(|a| {
         let a = a.borrow();
         let (_, px) = a.as_ref().filter(|(k, _)| *k == cle)?;
+        marquer(t.px, xa, 0, xb, yb);
         for &(i, p) in px {
             t.px[i as usize] = p;
         }

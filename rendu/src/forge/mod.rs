@@ -221,6 +221,11 @@ pub struct CourGpu<'a> {
     pub arbre_version: u64,
     pub balance: paysage::ArbreGpu,
     pub haut: &'a [u32],
+    /// le tic où chaque tuile de `haut` (`haut_tuile` de côté, `haut_tx` par rangée) a pu changer, et le tic en cours
+    pub haut_tics: &'a [u64],
+    pub haut_tic: u64,
+    pub haut_tx: usize,
+    pub haut_tuile: usize,
     /// la roue du moulin pour son shader : sa table (et sa version), et la roue de l'image
     pub roue: Option<(&'a [[f32; 4]], u64, paysage::RoueGpu)>,
     /// la version du fond immobile (`Couches::cour`), ses masques, le ciel et les cascades pour leurs shaders, et les
@@ -781,6 +786,10 @@ impl SceneForge {
                 arbre_version: self.paysage.arbre_version,
                 balance: self.paysage.balance,
                 haut: &self.paysage.haut,
+                haut_tics: &self.paysage.haut_tics,
+                haut_tic: self.paysage.haut_tic,
+                haut_tx: self.paysage.haut_tx,
+                haut_tuile: paysage::TUILE_COUR,
                 roue: self.paysage.roue_gpu.roue.map(|r| (&self.paysage.roue_gpu.table[..], self.paysage.roue_gpu.version, r)),
                 fond_version: self.paysage.fond_version,
                 masques: &self.paysage.masques,
@@ -1457,6 +1466,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Le calque de la cour suivi par tuiles (CHANTIER_DIORAMA_GPU.md, étape 3) redonne le calque vidé en entier à chaque
+    /// tic, et chaque tuile qui change est notée du tic : le jour, l'orage, l'arc-en-ciel, la neige, la nuit d'été et ses
+    /// lucioles, l'automne, le banquet.
+    #[test]
+    fn la_cour_suivie_par_tuiles_redonne_la_cour_videe() {
+        use crate::scene::{Image, Scene};
+        use monde::Temps;
+        let (cw, ch) = (12u32, 26u32);
+        let (w, h) = (SW as u32 * cw + 40 * cw, atelier::ROWS as u32 * ch);
+        let (mut notees, mut tuiles) = (0usize, 0usize);
+        for (heure, mois, temps, banquet) in [
+            (15.0, 7, None, false),
+            (14.0, 7, Some(Temps::Storm), false),
+            (11.0, 4, Some(Temps::Rainbow), false),
+            (12.0, 1, None, false),
+            (22.5, 7, None, false),
+            (17.0, 10, None, true),
+        ] {
+            let etat_de = |i: usize| {
+                let mut e = Etat::lire(LIGNE).unwrap();
+                e.activite = if (i / 12) % 2 == 0 { Activite::Running } else { Activite::Idle };
+                (e.monde.month, e.monde.hour, e.monde.weather, e.monde.banquet) = (mois, heure, temps, banquet);
+                e.monde.clock += i as i64;
+                e
+            };
+            let mut a = SceneForge::new();
+            let mut b = SceneForge::new();
+            a.gpu = true;
+            b.gpu = true;
+            b.paysage.tout_refaire = true;
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut avant: Vec<u32> = Vec::new();
+            for i in 0..40 {
+                if i % 4 == 0 {
+                    a.recevoir(etat_de(i));
+                    b.recevoir(etat_de(i));
+                }
+                a.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                b.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                let (ha, hb) = (&a.paysage.haut, &b.paysage.haut);
+                assert!(!ha.is_empty() && ha == hb, "heure {heure} mois {mois} image {i} : le calque suivi diffère");
+                let p = a.paysage.place.unwrap();
+                if avant.len() == ha.len() {
+                    let (tx, q) = (a.paysage.haut_tx, paysage::TUILE_COUR);
+                    for (k, &t) in a.paysage.haut_tics.iter().enumerate() {
+                        let (x0, y0) = ((k % tx) * q, (k / tx) * q);
+                        let x1 = (x0 + q).min(p.aw);
+                        let change = (y0..(y0 + q).min(p.ah)).any(|y| ha[y * p.aw + x0..y * p.aw + x1] != avant[y * p.aw + x0..y * p.aw + x1]);
+                        assert!(!change || t == a.paysage.haut_tic, "heure {heure} mois {mois} image {i} : la tuile {k} a changé sans être notée");
+                        tuiles += 1;
+                        notees += (t == a.paysage.haut_tic) as usize;
+                    }
+                }
+                avant = ha.clone();
+            }
+        }
+        println!("tuiles de la cour notées : {notees} sur {tuiles}");
     }
 
     /// La pièce suivie par tuiles (CHANTIER_DIORAMA_GPU.md, étape 3) redonne la pièce refaite en entier à chaque tic, et
