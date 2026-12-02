@@ -168,6 +168,12 @@ fn cellules_changees(cells: &[u32], avant: Option<&[u32]>, cols: usize, cw: i32,
 pub struct Couches<'a> {
     pub cellules: &'a [u32],
     pub cellules_zones: &'a [(i32, i32, i32, i32)],
+    /// les cellules en mots (le caractère, l'encre, le fond ; `cellules_cols` par rangée), de `cellule` pixels chacune :
+    /// ce que le shader `CELLULES` de Völund dessine (CHANTIER_DIORAMA_GPU.md, étape 2). `cellules` n'a de pixels que
+    /// sous `VERIFIER`
+    pub cellules_mots: &'a [u32],
+    pub cellules_cols: usize,
+    pub cellule: (i32, i32),
     pub interieur: Option<(&'a [u32], PlaceArt)>,
     pub cour: Option<(&'a [u32], PlaceArt)>,
     /// l'intérieur pour le shader (étape 3), à la place de `interieur`
@@ -717,6 +723,10 @@ pub struct SceneForge {
     lumiere_gpu: lumiere::LumiereGpu,
     /// les sprites de la dernière image, pour le GPU (étape 1 de Völund), dans l'ordre où ils se posent
     sprites: Vec<pet::SpriteGpu>,
+    /// les pixels de `cellules` suivent les mots de `avant` (faux quand seuls les mots sont partis au GPU)
+    cellules_a_jour: bool,
+    /// les colonnes des cellules de la dernière image
+    cols: usize,
     /// la taille des cellules de la dernière image
     cw: i32,
     ch: i32,
@@ -729,7 +739,7 @@ impl SceneForge {
     }
 
     pub fn new() -> Self {
-        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), gpu: false, sur: Vec::new(), sur_rects: Vec::new(), sur_sales: Vec::new(), ajout: Vec::new(), ajout_rects: Vec::new(), ajout_sales: Vec::new(), lumiere_gpu: Default::default(), sprites: Vec::new(), cw: 0, ch: 0 }
+        SceneForge { forge: Forge { cour: cour::Cour::fine(), ..Forge::default() }, paysage: paysage::Paysage::default(), interieur: interieur::Interieur::default(), etat: None, temps: 0.0, lisse: None, montree: None, saute: None, avant: Vec::new(), gerbe: gerbe::Gerbe::default(), baie: baie::Baie::default(), belvedere: belvedere::Belvedere::default(), vision: None, dragon: belvedere::Dragon::default(), frappe: i64::MIN, images: 0, cellules: Vec::new(), en_couches: false, dessus_avant: None, cellules_zones: Vec::new(), gpu: false, sur: Vec::new(), sur_rects: Vec::new(), sur_sales: Vec::new(), ajout: Vec::new(), ajout_rects: Vec::new(), ajout_sales: Vec::new(), lumiere_gpu: Default::default(), sprites: Vec::new(), cellules_a_jour: false, cols: 0, cw: 0, ch: 0 }
     }
 
     /// Les couches de la dernière image, si elle a été faite en couches (hors Galadriel et Route du Rhum).
@@ -741,6 +751,9 @@ impl SceneForge {
         Some(Couches {
             cellules: &self.cellules,
             cellules_zones: &self.cellules_zones,
+            cellules_mots: &self.avant,
+            cellules_cols: self.cols,
+            cellule: (self.cw, self.ch),
             interieur: self.interieur.place.filter(|_| !self.interieur.pour_gpu).map(|p| (&self.interieur.art[..], p)),
             interieur_gpu: self.interieur.place.filter(|_| self.interieur.pour_gpu).map(|p| InterieurGpu {
                 mat: &self.interieur.mat,
@@ -901,13 +914,25 @@ impl crate::scene::Scene for SceneForge {
             let neuve = neuve || !self.en_couches || self.avant.len() != cells.len() || self.cellules.len() != w * h;
             if self.cellules.len() != w * h {
                 self.cellules = vec![0; w * h];
+                self.cellules_a_jour = false;
             }
+            self.cellules_zones = cellules_changees(&cells, if neuve { None } else { Some(&self.avant) }, cols, cw, ch);
+            // étape 2 (CHANTIER_DIORAMA_GPU.md) : pour le GPU, les cellules partent en mots (`Couches::cellules_mots`) et
+            // son shader les dessine ; leurs pixels ne se peignent que pour l'aplati de `VERIFIER`
+            let mots = self.gpu && !VERIFIER.load(Ordering::Relaxed);
             zone = {
                 let _c = chrono(1);
-                let mut cible = cellules::Cible { pixels: &mut self.cellules, w, h };
-                cellules::peindre(&mut cible, &cells, if neuve { None } else { Some(&self.avant) }, cols, 0, 0, cw, ch)
+                if mots {
+                    self.cellules_a_jour = false;
+                    self.cellules_zones.iter().fold(None, |z: Option<(i32, i32, i32, i32)>, &r| Some(z.map_or(r, |a| (a.0.min(r.0), a.1.min(r.1), a.2.max(r.2), a.3.max(r.3)))))
+                } else {
+                    let avant = (!neuve && self.cellules_a_jour).then_some(&self.avant[..]);
+                    self.cellules_a_jour = true;
+                    let mut cible = cellules::Cible { pixels: &mut self.cellules, w, h };
+                    cellules::peindre(&mut cible, &cells, avant, cols, 0, 0, cw, ch)
+                }
             };
-            self.cellules_zones = cellules_changees(&cells, if neuve { None } else { Some(&self.avant) }, cols, cw, ch);
+            self.cols = cols;
             // ce que les sprites ont couvert à la dernière image redevient ce que disent les couches
             if let Some(z) = self.dessus_avant.take() {
                 zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
@@ -1314,14 +1339,25 @@ mod tests {
             f.recevoir(etat);
             let mut px = vec![0u32; (w * h) as usize];
             let mut colonnes = std::collections::BTreeMap::new();
+            let (mut aire, mut boite) = (0i64, (i32::MAX, i32::MAX, 0, 0));
             for i in 0..12 {
                 f.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                if i > 0 {
+                    for &(l, t, r, b) in &f.cellules_zones {
+                        aire += ((r - l) * (b - t)) as i64;
+                        boite = (boite.0.min(l), boite.1.min(t), boite.2.max(r), boite.3.max(b));
+                    }
+                }
             }
+            println!("  cellules changées : {} px par image, dans {:?}", aire / 11, boite);
             if !f.en_couches {
                 println!("{nom:<16}: pas en couches");
                 continue;
             }
-            for (i, &p) in f.cellules.iter().enumerate() {
+            // les mots partent au GPU : leurs pixels se peignent ici, comme le shader `CELLULES` les dessine
+            let mut cel = vec![0u32; (w * h) as usize];
+            cellules::peindre(&mut cellules::Cible { pixels: &mut cel, w: w as usize, h: h as usize }, &f.avant, None, f.cols, 0, 0, cw as i32, ch as i32);
+            for (i, &p) in cel.iter().enumerate() {
                 if p >> 24 != 0 {
                     *colonnes.entry((i as u32 % w) / cw + x0 as u32).or_insert(0u32) += 1;
                 }
