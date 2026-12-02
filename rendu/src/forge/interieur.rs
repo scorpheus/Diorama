@@ -196,6 +196,12 @@ pub struct Interieur {
     cle: Option<CleStatique>,
     statique: Vec<Mat>,
     tampon: Vec<Mat>,
+    /// `statique` avec la fenêtre peinte sans ce qui bouge dans son ciel (CHANTIER_DIORAMA_GPU.md, étape 3 : la baie
+    /// refaite pixel par pixel à chaque tic, 32 µs) ; refaite quand la pièce, le jour, les volets ou la fête changent
+    fenetre_cle: Option<(CleStatique, [bool; 5])>,
+    avec_fenetre: Vec<Mat>,
+    /// les pixels de ciel des lancettes, et ceux où une étoile peut luire (`fenetre_vive`)
+    lancettes: Vec<(i32, i32, bool)>,
     /// la pièce projetée et éclairée, à la résolution d'art (`aw` × `ah`, les grains `ax_min..ax_max` de chaque
     /// rangée) : la couche que Völund pose sur le GPU (§15.144)
     pub art: Vec<u32>,
@@ -254,6 +260,7 @@ impl Interieur {
     ) -> Option<(i32, i32, i32, i32)> {
         self.pour_gpu = gpu;
         let z = self.peindre_en(&mut [], if projeter { 1 } else { 2 }, w, h, x0, cols, cw, ch, monde, activite, pose, tick, grille);
+        let _z = super::profil("int:grilles");
         if gpu {
             self.grilles.clear();
             for carte in [&grille.mur, &grille.sol, &grille.plein] {
@@ -305,26 +312,60 @@ impl Interieur {
             self.cle = Some(cle);
         }
 
-        self.tampon.copy_from_slice(&self.statique);
+        let _z = super::profil("int:copie");
+        let cle_f = (cle, etat_fenetre(monde));
+        if self.fenetre_cle != Some(cle_f) {
+            self.avec_fenetre.clone_from(&self.statique);
+            let mut c = Canevas { buf: &mut self.avec_fenetre, aw, ah, cw: cw as f32, demi };
+            self.lancettes.clear();
+            peindre_fenetre_ogive(&mut c, monde, monde.clock, Some(&mut self.lancettes));
+            self.fenetre_cle = Some(cle_f);
+        }
+        self.tampon.copy_from_slice(&self.avec_fenetre);
+        drop(_z);
+        let _z = super::profil("int:peintres");
         {
             let mut c = Canevas { buf: &mut self.tampon, aw, ah, cw: cw as f32, demi };
-            peindre_fenetre_ogive(&mut c, monde, monde.clock);
+            let _z = super::profil("int:fenetre_ogive");
+            fenetre_vive(&mut c, monde, monde.clock, &self.lancettes);
+            drop(_z);
+            let _z = super::profil("int:etagere_alchimie");
             peindre_etagere_alchimie(&mut c, monde.clock);
+            drop(_z);
+            let _z = super::profil("int:astrolabe");
             peindre_astrolabe(&mut c, monde.hour as f32);
+            drop(_z);
+            let _z = super::profil("int:ratelier_et_anduril");
             peindre_ratelier_et_anduril(&mut c, monde, activite, pose);
+            drop(_z);
+            let _z = super::profil("int:banniere");
             if let Some(b) = &monde.banner {
                 peindre_banniere(&mut c, b, monde.clock);
             }
+            drop(_z);
+            let _z = super::profil("int:lanterne_murale");
             peindre_lanterne_murale(&mut c, monde.lantern_lit, monde.clock);
+            drop(_z);
+            let _z = super::profil("int:cloche_bronze");
             peindre_cloche_bronze(&mut c, monde.bell_age);
+            drop(_z);
+            let _z = super::profil("int:machine_vapeur");
             peindre_machine_vapeur(&mut c, monde, pose, tick);
+            drop(_z);
+            let _z = super::profil("int:foyer_et_soufflet");
             peindre_foyer_et_soufflet(&mut c, monde, pose, tick);
+            drop(_z);
+            let _z = super::profil("int:enclume_et_accessoires");
             peindre_enclume_et_accessoires(&mut c, monde, pose, tick);
+            drop(_z);
+            let _z = super::profil("int:chandelles_poudlard");
             peindre_chandelles_poudlard(&mut c, monde.clock);
+            drop(_z);
             if let Some(age) = monde.soupape {
                 peindre_soupape(&mut c, age as f32 * super::TIC);
             }
         }
+        drop(_z);
 
         // Projection éclairée sur `pixels`, uniquement sous les cellules transparentes (`*d >> 24 == 0`).
         let sx0 = (debut_col * cw) as usize;
@@ -834,7 +875,56 @@ fn runes_enclume(c: &Canevas) -> Vec<(i32, i32)> {
 // F2 — Fenêtre gothique en ogive à vitrail, ciel vivant, volets & citrouille
 // ============================================================================
 
-fn peindre_fenetre_ogive(c: &mut Canevas, w: &Monde, clock: i64) {
+/// Ce dont dépend la fenêtre hors de son ciel vivant : la nuit, le crépuscule, les volets fermés, l'arc-en-ciel, Halloween.
+fn etat_fenetre(w: &Monde) -> [bool; 5] {
+    let nuit = w.nuit();
+    let crepuscule = !nuit && !(8.0..18.0).contains(&w.heure_ciel());
+    let fermes = w.hour >= 23.0 || w.hour < 6.0;
+    [nuit, crepuscule, fermes, w.weather == Some(Temps::Rainbow), w.fete() == Some(Fete::Halloween)]
+}
+
+/// Où passe le soleil, ou la lune, dans les lancettes, à l'heure du ciel.
+fn astre(w: &Monde, nuit: bool) -> (f32, f32) {
+    let (u0, u1) = (WINDOW.0 as f32, (WINDOW.0 + WINDOW.2) as f32);
+    let ciel_h = w.heure_ciel() as f32;
+    let course = if nuit { ((ciel_h + 3.0).rem_euclid(24.0)) / 9.0 } else { (ciel_h - 6.0) / 15.0 }.clamp(0.05, 0.95);
+    (u0 + 1.6 + course * (u1 - u0 - 3.2), 4.6 + 1.1 + (course - 0.5).abs() * 2.4)
+}
+
+/// Le ciel vivant des lancettes, sur la fenêtre déjà peinte sans lui (`peindre_fenetre_ogive` avec `lancettes`) : le
+/// soleil ou la lune, les étoiles qui scintillent, les flocons ; les mêmes pixels que la fenêtre peinte d'un coup.
+fn fenetre_vive(c: &mut Canevas, w: &Monde, clock: i64, lancettes: &[(i32, i32, bool)]) {
+    let nuit = w.nuit();
+    let (su, sv) = astre(w, nuit);
+    let hiver = w.saison() == Saison::Hiver;
+    for &(ax, ay, etoile) in lancettes {
+        let (u, v) = (c.u_de(ax), c.v_de(ay));
+        let mut sky = None;
+        if nuit {
+            let pres = (u - su).abs() < 0.85 && (v - sv).abs() < 0.85;
+            if pres && (u - su).hypot(v - sv) < 0.85 && (u - (su + 0.32)).hypot(v - (sv - 0.15)) > 0.68 {
+                sky = Some(rgb(0xf4f0d8));
+            } else if etoile && hash_f((ax + ay + (clock / 6) as i32) as i64) > 0.3 {
+                sky = Some(rgb(0xeef2ff));
+            }
+        } else if (u - su).abs() < 0.95 && (v - sv).abs() < 0.95 {
+            let da = (u - su).hypot(v - sv);
+            if da < 0.95 {
+                sky = Some(if da < 0.55 { rgb(0xfff8c8) } else { rgb(0xffcf58) });
+            }
+        }
+        if hiver && ((ax * 19 + ((ay as i64 + clock / 2) as i32) * 37) as i64).rem_euclid(53) == 0 {
+            sky = Some(rgb(0xf6faff));
+        }
+        if let Some(sky) = sky {
+            c.poser(ax, ay, sky, Mode::Lueur);
+        }
+    }
+}
+
+/// La baie en ogive ; avec `lancettes`, sans le soleil, la lune, les étoiles ni les flocons, dont elle note les pixels
+/// (`fenetre_vive` les pose ensuite).
+fn peindre_fenetre_ogive(c: &mut Canevas, w: &Monde, clock: i64, mut lancettes: Option<&mut Vec<(i32, i32, bool)>>) {
     let u0 = WINDOW.0 as f32; // 13.0
     let u1 = (WINDOW.0 + WINDOW.2) as f32; // 25.0
     let uc = (u0 + u1) * 0.5; // 19.0
@@ -958,6 +1048,12 @@ fn peindre_fenetre_ogive(c: &mut Canevas, w: &Monde, clock: i64) {
                     }
                 }
 
+                if let Some(l) = lancettes.as_deref_mut() {
+                    l.push((ax, ay, hash_f((ax * 97 + ay * 31) as i64) > 0.965));
+                    c.poser(ax, ay, sky, Mode::Lueur);
+                    continue;
+                }
+
                 // Soleil ou croissant de lune + étoiles
                 let course = if nuit { ((ciel_h + 3.0).rem_euclid(24.0)) / 9.0 } else { (ciel_h - 6.0) / 15.0 }.clamp(0.05, 0.95);
                 let su = (u0 + 1.6) + course * (u1 - u0 - 3.2);
@@ -1024,6 +1120,10 @@ fn peindre_fenetre_ogive(c: &mut Canevas, w: &Monde, clock: i64) {
                     _ => continue,
                 };
                 c.poser(px + i as i32, py + j as i32, col, mode);
+                // elle se pose devant le ciel des lancettes : ce pixel-là ne scintille plus
+                if let Some(l) = lancettes.as_deref_mut() {
+                    l.retain(|&(x, y, _)| (x, y) != (px + i as i32, py + j as i32));
+                }
             }
         }
     }
@@ -1692,15 +1792,54 @@ fn peindre_soupape(c: &mut Canevas, e: f32) {
 fn engrenage(c: &mut Canevas, cx: i32, cy: i32, r: i32, n: f32, rot: f32, metal: [u8; 3], trous: i32) {
     let rf = r as f32;
     let largeur = (pi_r(rf) / n * 0.5).max(1.0); // la demi-largeur d'une dent
+    // ce qui ne dépend pas du pixel, calculé une fois (CHANTIER_DIORAMA_GPU.md, étape 3 : 70 µs par tic pour la machine,
+    // quatre sinus par ajour et par pixel) : le centre des ajours, et le sinus de chaque dent, mêmes calculs, mêmes bits
+    let ajours: Vec<(f32, f32)> = (0..trous)
+        .map(|j| {
+            let at = rot + (j as f32 + 0.5) * TAU / trous as f32;
+            (at.cos() * rf * 0.56, at.sin() * rf * 0.56)
+        })
+        .collect();
+    let mut dents: Vec<(f32, f32, f32)> = Vec::with_capacity(16);
+    // au-delà, aucun pixel n'est posé : ni dent, ni bord de dent, ni corps, ni contour
+    let loin = (rf + 3.0).powi(2) + (largeur + 1.0).powi(2) + 1.0;
+    // la distance et l'angle de chaque pixel au centre ne dépendent que du rayon : une table par rayon
+    thread_local! {
+        static POLAIRES: std::cell::RefCell<Vec<(i32, std::rc::Rc<Vec<(f32, f32)>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let polaires = POLAIRES.with(|p| {
+        let mut p = p.borrow_mut();
+        if let Some((_, t)) = p.iter().find(|(rr, _)| *rr == r) {
+            return t.clone();
+        }
+        let t: Vec<(f32, f32)> = (-(r + 4)..=(r + 4))
+            .flat_map(|dy| (-(r + 4)..=(r + 4)).map(move |dx| (dx as f32, dy as f32)))
+            .map(|(fx, fy)| ((fx * fx + fy * fy).sqrt(), fy.atan2(fx)))
+            .collect();
+        let t = std::rc::Rc::new(t);
+        p.push((r, t.clone()));
+        t
+    });
+    let mut polaire = polaires.iter();
     for dy in -(r + 4)..=(r + 4) {
         for dx in -(r + 4)..=(r + 4) {
             let (fx, fy) = (dx as f32, dy as f32);
-            let dist = (fx * fx + fy * fy).sqrt();
+            let &(dist, angle) = polaire.next().unwrap_or(&(0.0, 0.0));
+            if fx * fx + fy * fy > loin {
+                continue;
+            }
             // la dent la plus proche, un rectangle dressé sur la jante
-            let a = fy.atan2(fx) - rot;
+            let a = angle - rot;
             let k = (a * n / TAU - 0.25).round();
-            let ac = rot + (k + 0.25) * TAU / n;
-            let (le_long, en_travers) = (fx * ac.cos() + fy * ac.sin(), -fx * ac.sin() + fy * ac.cos());
+            let (sin, cos) = match dents.iter().find(|d| d.0 == k) {
+                Some(d) => (d.1, d.2),
+                None => {
+                    let ac = rot + (k + 0.25) * TAU / n;
+                    dents.push((k, ac.sin(), ac.cos()));
+                    (ac.sin(), ac.cos())
+                }
+            };
+            let (le_long, en_travers) = (fx * cos + fy * sin, -fx * sin + fy * cos);
             let dent = le_long > rf - 1.0 && le_long <= rf + 2.0 && en_travers.abs() <= largeur;
             let dent_bord = le_long > rf - 1.0 && le_long <= rf + 3.0 && en_travers.abs() <= largeur + 1.0;
             let corps = dist <= rf + 0.3;
@@ -1723,9 +1862,7 @@ fn engrenage(c: &mut Canevas, cx: i32, cy: i32, r: i32, n: f32, rot: f32, metal:
             } else if dist < 2.6 {
                 col = echelle(metal, 1.28); // le moyeu
             }
-            for j in 0..trous {
-                let at = rot + (j as f32 + 0.5) * TAU / trous as f32;
-                let (hx, hy) = (at.cos() * rf * 0.56, at.sin() * rf * 0.56);
+            for &(hx, hy) in &ajours {
                 let dh = ((fx - hx).powi(2) + (fy - hy).powi(2)).sqrt();
                 if dh < rf * 0.24 {
                     col = echelle(metal, 0.28);
@@ -2552,5 +2689,45 @@ mod essais_soupape {
         let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5 };
         peindre_soupape(&mut c, 3.3);
         assert!(buf.iter().all(|m| m.rgb == Mat::default().rgb));
+    }
+
+    /// La fenêtre cuite sans son ciel vivant, puis ce ciel posé par `fenetre_vive`, donne les mêmes pixels que la fenêtre
+    /// peinte d'un coup : le jour, le soleil qui passe, la nuit volets ouverts (lune, étoiles), l'hiver (flocons),
+    /// l'arc-en-ciel, Halloween, sur deux tailles de cellule et des horloges qui font scintiller.
+    #[test]
+    fn la_fenetre_cuite_et_son_ciel_vivant_redonnent_la_fenetre() {
+        let mut vus = 0;
+        for (cw, ch) in [(12, 26), (9, 19)] {
+            let aw = ((YARD * cw) as usize).div_ceil(GRAIN) as i32;
+            let ah2 = ((ROWS * ch) as usize).div_ceil(GRAIN) as i32;
+            let demi = ch as f32 / 2.0;
+            let n = (aw * ah2) as usize;
+            for (mois, jour, heure, temps) in [
+                (7, 12, 9.3, None),
+                (7, 12, 14.71, None),
+                (1, 12, 12.2, None),
+                (1, 12, 21.6, None),
+                (11, 2, 22.4, None),
+                (12, 20, 4.0, None),
+                (4, 3, 15.5, Some(Temps::Rainbow)),
+                (10, 31, 19.2, None),
+                (10, 31, 21.9, None),
+            ] {
+                for clock in [0i64, 5, 6, 13, 40, 401] {
+                    let w = Monde { month: mois, day: jour, hour: heure, clock, weather: temps, ..Monde::default() };
+                    let mut d = vec![Mat::default(); n];
+                    peindre_fenetre_ogive(&mut Canevas { buf: &mut d, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, None);
+                    let mut k = vec![Mat::default(); n];
+                    let mut l = Vec::new();
+                    peindre_fenetre_ogive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, Some(&mut l));
+                    fenetre_vive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, &l);
+                    for (i, (a, b)) in d.iter().zip(&k).enumerate() {
+                        assert!(a.rgb == b.rgb && a.mode == b.mode, "mois {mois} heure {heure} horloge {clock} : pixel {i}");
+                    }
+                    vus += d.iter().filter(|m| [m.rgb[0], m.rgb[1], m.rgb[2]] == rgb(0xeef2ff) || m.rgb == rgb(0xf4f0d8) || m.rgb == rgb(0xf6faff)).count();
+                }
+            }
+        }
+        assert!(vus > 50, "la lune, les étoiles et les flocons sont passés : {vus}");
     }
 }

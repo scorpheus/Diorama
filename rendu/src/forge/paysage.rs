@@ -255,13 +255,18 @@ impl Paysage {
                 self.arbre_cle = Some(cle_arbre);
                 self.arbre_version += 1;
             }
+            let _z = super::profil("cour:balance");
             self.balance = arbre_gpu(&c, &sky, plan, t);
+            drop(_z);
+            let _z = super::profil("cour:haut_vide");
             self.haut.clear();
             self.haut.resize(c.w * c.h, 0);
+            drop(_z);
             // le fond reste immobile : ses masques pour les shaders, le ciel et les cascades en nombres
             if self.masques.len() != c.w * c.h {
                 self.masques = self.ciel.iter().zip(&self.bois).map(|(&v, &b)| v as u32 | (b as u32) << 8).collect();
             }
+            let _z = super::profil("cour:ciel");
             let (teintes, a) = nuages_teintes(&sky);
             self.ciel_gpu = CielGpu {
                 disques: etoiles_disques(&c, &sky, t).into_iter().map(|(x, y, r, k, a, d)| [x, y, r, a, k[0], k[1], k[2], d]).collect(),
@@ -270,7 +275,11 @@ impl Paysage {
                 a,
                 paliers: PALIERS as f32,
             };
+            drop(_z);
+            let _z = super::profil("cour:cascades");
             self.cascades_gpu = cascades_gpu(&c, &sky, plan, se, t);
+            drop(_z);
+            let _z = super::profil("cour:oiseaux");
             // les oiseaux sur leur calque, effacé à leur emprise d'avant
             if self.derriere.len() != c.w * c.h {
                 self.derriere = vec![0; c.w * c.h];
@@ -306,6 +315,7 @@ impl Paysage {
                 self.derriere_sales.extend(cabine.map(|x| x.1));
             }
             self.cabine_vue = cabine;
+            drop(_z);
             // le banc des shaders : ce que le processeur aurait peint à leur place
             self.references.clear();
             if self.reference {
@@ -339,25 +349,41 @@ impl Paysage {
             } else {
                 toile
             };
+            let _z = super::profil("cour:arbre");
             arbre(&mut toile, &c, &sky, plan, se, t, if coupee { Partie::Vivant } else { Partie::Tout });
+            drop(_z);
+            let _z = super::profil("cour:puits");
             puits(&mut toile, &c, &sky, plan, se, t);
+            drop(_z);
             self.roue_gpu.reference = self.reference;
+            let _z = super::profil("cour:moulin");
             moulin(&mut toile, &mut self.roue, if coupee { Some(&mut self.roue_gpu) } else { None }, &c, &sky, plan, se, t, travail);
+            drop(_z);
             if coupee && self.reference {
                 self.references.push(("roue", std::mem::take(&mut self.roue_gpu.ref_px)));
             }
+            let _z = super::profil("cour:meteo");
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
+            drop(_z);
             if w.banquet && !gala {
                 banquet(&mut toile, &c, &sky, t);
             }
             if !gala {
+                let _z = super::profil("cour:betes");
                 petites_betes(&mut toile, &c, &sky, plan, se, t);
                 dragonnets(&mut toile, &c, &sky, plan, t);
+                drop(_z);
+                let _z = super::profil("cour:rat_rod");
                 rat_rod(&mut toile, &c, &sky, plan, se, w, t);
+                drop(_z);
             }
+            let _z = super::profil("cour:lucioles");
             lucioles(&mut toile, &c, &sky, se, t);
+            drop(_z);
             if !gala {
+                let _z = super::profil("cour:avant_toit");
                 avant_toit(&mut toile, &c, &sky, se, t);
+                drop(_z);
             }
             calque(false);
             self.haut = haut;
@@ -1792,11 +1818,23 @@ fn cascades_gpu(c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32) -> V
 
 /// Le rectangle des pixels non vides de `px` (`w` × `h`) : gauche, haut, droite, bas.
 fn emprise(px: &[u32], w: usize, h: usize) -> Option<(i32, i32, i32, i32)> {
+    // par paquets de 16 pixels mis en un (le compilateur les vectorise), le pixel exact ensuite : le calque des oiseaux
+    // est presque vide et se parcourait pixel à pixel à chaque tic (CHANTIER_DIORAMA_GPU.md, étape 3)
+    const P: usize = 16;
+    let premier = |l: &[u32]| -> Option<usize> {
+        let k = l.chunks(P).position(|c| c.iter().fold(0, |a, &p| a | p) != 0)?;
+        l[k * P..].iter().position(|&p| p != 0).map(|i| k * P + i)
+    };
+    let dernier = |l: &[u32]| -> Option<usize> {
+        let k = l.rchunks(P).position(|c| c.iter().fold(0, |a, &p| a | p) != 0)?;
+        let fin = l.len() - k * P;
+        l[..fin].iter().rposition(|&p| p != 0)
+    };
     let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
     for y in 0..h {
         let ligne = &px[y * w..(y + 1) * w];
-        if let Some(a) = ligne.iter().position(|&p| p != 0) {
-            let z = ligne.iter().rposition(|&p| p != 0).unwrap_or(a);
+        if let Some(a) = premier(ligne) {
+            let z = dernier(ligne).unwrap_or(a);
             (l, r, t, b) = (l.min(a), r.max(z + 1), t.min(y), y + 1);
         }
     }
@@ -2783,6 +2821,43 @@ fn avant_toit(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
     let lit = |k: u32| sky.lit(hex(k), 0.0);
     let (xa, xb) = (0, (c.x(fin + 0.6).ceil() as i32).min(t.w as i32));
     let yb = (c.y(8.5).ceil() as i32).min(t.h as i32);
+    let _z = super::profil("toit:ardoises");
+    // les ardoises ne bougent pas et se posent opaques : leurs pixels gardés par cadre, saison et palette du ciel,
+    // reposés tels quels (CHANTIER_DIORAMA_GPU.md, étape 3)
+    let palette: Vec<u32> = [0x282432, 0xf6f9fc, 0xdfe6f0, 0x3d6e34, 0x666074, 0x565064, 0x746e84, 0x9892aa, 0x6a4228, 0x5a3a1e, 0x3a2418].iter().map(|&k| pack(lit(k))).collect();
+    let cle = (t.w, t.h, c.cw.to_bits(), c.demi.to_bits(), c.from.to_bits(), hiver, palette);
+    thread_local! {
+        static ARDOISES: std::cell::RefCell<Option<(CleArdoises, Vec<(u32, u32)>)>> = const { std::cell::RefCell::new(None) };
+    }
+    let garde = ARDOISES.with(|a| {
+        let a = a.borrow();
+        let (_, px) = a.as_ref().filter(|(k, _)| *k == cle)?;
+        for &(i, p) in px {
+            t.px[i as usize] = p;
+        }
+        Some(())
+    });
+    if garde.is_none() {
+        let mut px = Vec::new();
+        ardoises(t, c, sky, se, &mut px, xa, xb, yb, fin);
+        ARDOISES.with(|a| *a.borrow_mut() = Some((cle, px)));
+    }
+    drop(_z);
+    let _z = super::profil("toit:formes");
+    // la jambe de force, du poteau à la poutre, et ses ferrures
+    let (p0, p1) = ((c.x(c.from + 0.9), c.y(8.2)), (c.x(c.from + 6.0), c.y(4.9)));
+
+    avant_toit_formes(t, c, sky, se, temps, p0, p1, fin);
+}
+
+/// La clé des ardoises gardées : la toile, le cadre, l'hiver, la palette éclairée.
+type CleArdoises = (usize, usize, u32, u32, u32, bool, Vec<u32>);
+
+/// Les rangs d'ardoises de l'avant-toit, opaques, posés sur `t` et notés dans `px` (indice, pixel).
+#[allow(clippy::too_many_arguments)]
+fn ardoises(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, px: &mut Vec<(u32, u32)>, xa: i32, xb: i32, yb: i32, fin: f32) {
+    let hiver = se == Saison::Hiver;
+    let lit = |k: u32| sky.lit(hex(k), 0.0);
     for y in 0..yb {
         let v = (y as f32 + 0.5) / c.demi;
         for x in xa..xb {
@@ -2821,10 +2896,19 @@ fn avant_toit(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
                 lit(0x3a2418)
             };
             t.poser(x, y, col, 1.0);
+            if x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h {
+                let i = y as usize * t.w + x as usize;
+                px.push((i as u32, t.px[i]));
+            }
         }
     }
-    // la jambe de force, du poteau à la poutre, et ses ferrures
-    let (p0, p1) = ((c.x(c.from + 0.9), c.y(8.2)), (c.x(c.from + 6.0), c.y(4.9)));
+}
+
+/// Ce qui se pose sur les ardoises : la jambe de force, la gargouille, l'enseigne, la lanterne, les glaçons.
+#[allow(clippy::too_many_arguments)]
+fn avant_toit_formes(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32, p0: (f32, f32), p1: (f32, f32), fin: f32) {
+    let hiver = se == Saison::Hiver;
+    let lit = |k: u32| sky.lit(hex(k), 0.0);
     t.trait_(p0, p1, 0.55 * c.cw, lit(0x3a2418), 1.0);
     t.trait_((p0.0, p0.1 - 1.0), (p1.0, p1.1 - 1.0), 1.0, lit(0x6a4228), 1.0);
 
@@ -3507,6 +3591,41 @@ fn lucioles(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
             let respire = 0.45 + 0.55 * ((temps * 0.14 + i as f32 * 2.1).sin() * 0.5 + 0.5);
             t.disque(c.x(u), c.y(v), 5.2, hex(0x38a4ee), respire * 0.24, 1.0);
             t.disque(c.x(u), c.y(v), 1.8, hex(0xa8f4ff), respire * 0.9, 0.3);
+        }
+    }
+}
+
+#[cfg(test)]
+mod essais_emprise {
+    use super::*;
+
+    /// L'emprise par paquets donne celle du parcours pixel à pixel : calques vides, pleins, épars, aux bords des paquets.
+    #[test]
+    fn l_emprise_par_paquets_est_celle_du_parcours() {
+        let lente = |px: &[u32], w: usize, h: usize| {
+            let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+            for y in 0..h {
+                let ligne = &px[y * w..(y + 1) * w];
+                if let Some(a) = ligne.iter().position(|&p| p != 0) {
+                    let z = ligne.iter().rposition(|&p| p != 0).unwrap_or(a);
+                    (l, r, t, b) = (l.min(a), r.max(z + 1), t.min(y), y + 1);
+                }
+            }
+            (l < r).then_some((l as i32, t as i32, r as i32, b as i32))
+        };
+        for (w, hh) in [(1, 1), (15, 3), (16, 4), (17, 5), (953, 208), (40, 1)] {
+            for graine in 0..60i64 {
+                let mut px = vec![0u32; w * hh];
+                let n = (h(graine) * 6.0) as usize;
+                for k in 0..n {
+                    let i = (h(graine * 31 + k as i64) * (w * hh) as f32) as usize % (w * hh);
+                    px[i] = 1 + k as u32;
+                }
+                if graine == 7 {
+                    px.fill(5);
+                }
+                assert_eq!(emprise(&px, w, hh), lente(&px, w, hh), "{w}x{hh} graine {graine}");
+            }
         }
     }
 }
