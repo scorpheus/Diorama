@@ -198,6 +198,12 @@ pub struct Couches<'a> {
 #[allow(dead_code)]
 pub struct InterieurGpu<'a> {
     pub mat: &'a [u32],
+    /// le tic où chaque tuile de `mat` (`tuile` pixels de côté, `tx` par rangée) a pu changer, et le tic en cours
+    /// (`interieur::Tuiles`) : Völund ne compare que les tuiles plus jeunes que son dernier envoi
+    pub tics: &'a [u64],
+    pub tic: u64,
+    pub tx: i32,
+    pub tuile: i32,
     pub grilles: &'a [[f32; 4]],
     pub place: PlaceArt,
     pub grain: f32,
@@ -757,6 +763,10 @@ impl SceneForge {
             interieur: self.interieur.place.filter(|_| !self.interieur.pour_gpu).map(|p| (&self.interieur.art[..], p)),
             interieur_gpu: self.interieur.place.filter(|_| self.interieur.pour_gpu).map(|p| InterieurGpu {
                 mat: &self.interieur.mat,
+                tics: &self.interieur.mat_tics,
+                tic: self.interieur.mat_tic,
+                tx: self.interieur.mat_tx,
+                tuile: interieur::TUILE,
                 grilles: &self.interieur.grilles,
                 place: p,
                 grain: p.grain as f32,
@@ -1447,6 +1457,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// La pièce suivie par tuiles (CHANTIER_DIORAMA_GPU.md, étape 3) redonne la pièce refaite en entier à chaque tic, et
+    /// chaque tuile qui change est bien notée du tic : au travail, au repos la nuit, la soupape, l'hiver, l'activité qui
+    /// change en cours de route.
+    #[test]
+    fn la_piece_suivie_par_tuiles_redonne_la_piece_refaite() {
+        use crate::scene::{Image, Scene};
+        let (cw, ch) = (12u32, 26u32);
+        let (w, h) = (SW as u32 * cw, atelier::ROWS as u32 * ch);
+        let (mut notees, mut tuiles) = (0usize, 0usize);
+        for (heure, mois) in [(15.0, 7), (22.0, 1), (9.5, 12)] {
+            let etat_de = |i: usize| {
+                let mut e = Etat::lire(LIGNE).unwrap();
+                e.activite = if (i / 10) % 2 == 0 { Activite::Running } else { Activite::Idle };
+                (e.monde.month, e.monde.hour) = (mois, heure);
+                e.monde.soupape = (i % 20 >= 10).then_some((i % 10) as i64);
+                e.monde.lantern_lit = heure > 20.0;
+                e
+            };
+            let mut a = SceneForge::new();
+            let mut b = SceneForge::new();
+            a.gpu = true;
+            b.gpu = true;
+            b.interieur.tout_refaire = true;
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut avant: Vec<u32> = Vec::new();
+            for i in 0..48 {
+                if i % 5 == 0 {
+                    a.recevoir(etat_de(i));
+                    b.recevoir(etat_de(i));
+                }
+                a.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                b.peindre(&mut Image { pixels: &mut px, w, h, cellule: (cw, ch) }, 0.15, i == 0);
+                let (ma, mb) = (&a.interieur.mat, &b.interieur.mat);
+                assert!(!ma.is_empty() && ma == mb, "heure {heure} mois {mois} image {i} : la pièce suivie diffère");
+                let p = a.interieur.place.unwrap();
+                if avant.len() == ma.len() {
+                    let tx = a.interieur.mat_tx as usize;
+                    for (k, &t) in a.interieur.mat_tics.iter().enumerate() {
+                        let (x0, y0) = ((k % tx) * interieur::TUILE as usize, (k / tx) * interieur::TUILE as usize);
+                        let change = (y0..(y0 + interieur::TUILE as usize).min(p.ah))
+                            .any(|y| ma[y * p.aw + x0..y * p.aw + (x0 + interieur::TUILE as usize).min(p.aw)] != avant[y * p.aw + x0..y * p.aw + (x0 + interieur::TUILE as usize).min(p.aw)]);
+                        assert!(!change || t == a.interieur.mat_tic, "heure {heure} image {i} : la tuile {k} a changé sans être notée");
+                        tuiles += 1;
+                        notees += (t == a.interieur.mat_tic) as usize;
+                    }
+                }
+                avant = ma.clone();
+            }
+        }
+        println!("tuiles notées : {notees} sur {tuiles}");
+        assert!(notees * 2 < tuiles, "le suivi note presque tout : {notees} sur {tuiles}");
     }
 
     /// La liste des sprites (CHANTIER_DIORAMA_GPU.md, étape 1), posée comme le shader la pose, redonne le calque que

@@ -94,9 +94,58 @@ struct Canevas<'a> {
     ah: i32,
     cw: f32,
     demi: f32,
+    /// les tuiles touchées, notées si on les suit
+    suivi: Option<&'a mut Tuiles>,
+}
+
+/// Le côté d'une tuile suivie, en pixels d'art.
+pub const TUILE: i32 = 16;
+
+/// Les tuiles de `TUILE` pixels d'art touchées par les peintres (CHANTIER_DIORAMA_GPU.md, étape 3) : la pièce ne remet,
+/// ne refait et n'envoie que celles-là ; le reste ne bouge pas d'un tic à l'autre.
+#[derive(Default, Clone)]
+pub struct Tuiles {
+    pub tx: i32,
+    pub ty: i32,
+    pub bits: Vec<bool>,
+}
+
+impl Tuiles {
+    fn neuves(aw: i32, ah: i32) -> Self {
+        let (tx, ty) = ((aw + TUILE - 1) / TUILE, (ah + TUILE - 1) / TUILE);
+        Tuiles { tx, ty, bits: vec![false; (tx * ty).max(0) as usize] }
+    }
+
+    #[inline]
+    fn marquer(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        let (x0, y0) = (x0.max(0), y0.max(0));
+        let (x1, y1) = (x1.min(self.tx * TUILE), y1.min(self.ty * TUILE));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for j in y0 / TUILE..=(y1 - 1) / TUILE {
+            for i in x0 / TUILE..=(x1 - 1) / TUILE {
+                self.bits[(j * self.tx + i) as usize] = true;
+            }
+        }
+    }
+
+    /// Le rectangle de pixels d'art de la tuile `k`, dans `aw` × `ah`.
+    fn rect(&self, k: usize, aw: i32, ah: i32) -> (usize, usize, usize, usize) {
+        let (i, j) = (k as i32 % self.tx, k as i32 / self.tx);
+        ((i * TUILE) as usize, (j * TUILE) as usize, ((i + 1) * TUILE).min(aw) as usize, ((j + 1) * TUILE).min(ah) as usize)
+    }
 }
 
 impl<'a> Canevas<'a> {
+    /// Note les pixels `x0..x1` × `y0..y1` comme touchés.
+    #[inline]
+    fn marquer(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        if let Some(s) = self.suivi.as_deref_mut() {
+            s.marquer(x0, y0, x1, y1);
+        }
+    }
+
     #[inline]
     fn ax(&self, u: f32) -> i32 {
         ((u * self.cw) / GRAIN as f32).round() as i32
@@ -121,12 +170,14 @@ impl<'a> Canevas<'a> {
     fn poser(&mut self, ax: i32, ay: i32, c: [u8; 3], mode: Mode) {
         if ax >= 0 && ax < self.aw && ay >= 0 && ay < self.ah {
             self.buf[(ay * self.aw + ax) as usize] = Mat { rgb: c, mode };
+            self.marquer(ax, ay, ax + 1, ay + 1);
         }
     }
 
     fn rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 3], mode: Mode) {
         let (xa, xb) = (x0.max(0), x1.min(self.aw));
         let (ya, yb) = (y0.max(0), y1.min(self.ah));
+        self.marquer(xa, ya, xb, yb);
         for y in ya..yb {
             let row = (y * self.aw) as usize;
             for x in xa..xb {
@@ -202,6 +253,17 @@ pub struct Interieur {
     avec_fenetre: Vec<Mat>,
     /// les pixels de ciel des lancettes, et ceux où une étoile peut luire (`fenetre_vive`)
     lancettes: Vec<(i32, i32, bool)>,
+    /// les tuiles que les peintres ont touchées au dernier tic (à remettre au fond), et `None` quand tout est à refaire
+    touchees: Option<Tuiles>,
+    /// le tic de la dernière fois que chaque tuile de `mat` a pu changer (`mat_tic` le tic en cours) : Völund ne compare
+    /// que les tuiles plus jeunes que son dernier envoi
+    pub mat_tics: Vec<u64>,
+    pub mat_tic: u64,
+    pub mat_tx: i32,
+    /// la largeur de pièce faite au dernier tic (`ax_min..ax_max`) : si elle change, `mat` se refait en entier
+    mat_cols: (usize, usize),
+    /// pour l'essai : tout refaire à chaque tic, comme avant le suivi
+    pub tout_refaire: bool,
     /// la pièce projetée et éclairée, à la résolution d'art (`aw` × `ah`, les grains `ax_min..ax_max` de chaque
     /// rangée) : la couche que Völund pose sur le GPU (§15.144)
     pub art: Vec<u32>,
@@ -306,7 +368,7 @@ impl Interieur {
 
         if self.cle != Some(cle) {
             self.statique = vec![Mat::default(); (aw * ah) as usize];
-            let mut c = Canevas { buf: &mut self.statique, aw, ah, cw: cw as f32, demi };
+            let mut c = Canevas { buf: &mut self.statique, aw, ah, cw: cw as f32, demi, suivi: None };
             batir_architecture(&mut c);
             self.tampon = vec![Mat::default(); (aw * ah) as usize];
             self.cle = Some(cle);
@@ -316,16 +378,21 @@ impl Interieur {
         let cle_f = (cle, etat_fenetre(monde));
         if self.fenetre_cle != Some(cle_f) {
             self.avec_fenetre.clone_from(&self.statique);
-            let mut c = Canevas { buf: &mut self.avec_fenetre, aw, ah, cw: cw as f32, demi };
+            let mut c = Canevas { buf: &mut self.avec_fenetre, aw, ah, cw: cw as f32, demi, suivi: None };
             self.lancettes.clear();
             peindre_fenetre_ogive(&mut c, monde, monde.clock, Some(&mut self.lancettes));
             self.fenetre_cle = Some(cle_f);
+            self.touchees = None;
         }
+        // le fond remis d'un bloc (270 Ko : une copie contiguë coûte moins que les tuiles une à une, mesuré au banc tr11) ;
+        // les tuiles touchées au dernier tic disent seulement où le fond est revenu
+        let avant = self.touchees.take().filter(|t| !self.tout_refaire && t.bits.len() == ((aw + TUILE - 1) / TUILE * ((ah + TUILE - 1) / TUILE)) as usize);
         self.tampon.copy_from_slice(&self.avec_fenetre);
+        let mut touchees = Tuiles::neuves(aw, ah);
         drop(_z);
         let _z = super::profil("int:peintres");
         {
-            let mut c = Canevas { buf: &mut self.tampon, aw, ah, cw: cw as f32, demi };
+            let mut c = Canevas { buf: &mut self.tampon, aw, ah, cw: cw as f32, demi, suivi: Some(&mut touchees) };
             let _z = super::profil("int:fenetre_ogive");
             fenetre_vive(&mut c, monde, monde.clock, &self.lancettes);
             drop(_z);
@@ -392,17 +459,41 @@ impl Interieur {
         let couche = mode != 0;
         if self.pour_gpu {
             // les matériaux de la pièce, leur mode dans l'octet haut
+            let _z = super::profil("int:mat");
+            self.mat_tic += 1;
+            // tout à refaire : une autre taille, une autre largeur de pièce, le fond refait ; sinon les tuiles touchées
+            // à ce tic ou au précédent (le fond y est revenu)
+            let n_tuiles = touchees.bits.len();
+            let tout = self.mat.len() != (aw * ah) as usize || self.mat_cols != (ax_min, ax_max) || self.mat_tics.len() != n_tuiles || avant.is_none();
             if self.mat.len() != (aw * ah) as usize {
                 self.mat = vec![0; (aw * ah) as usize];
             }
-            for ay in 0..ah as usize {
-                let rang = ay * aw as usize;
-                for ax in ax_min..ax_max {
-                    let m = self.tampon[rang + ax];
-                    self.mat[rang + ax] = (m.mode as u32) << 24 | (m.rgb[0] as u32) << 16 | (m.rgb[1] as u32) << 8 | m.rgb[2] as u32;
+            if self.mat_tics.len() != n_tuiles {
+                self.mat_tics = vec![0; n_tuiles];
+            }
+            self.mat_cols = (ax_min, ax_max);
+            self.mat_tx = touchees.tx;
+            let mat_de = |m: Mat| (m.mode as u32) << 24 | (m.rgb[0] as u32) << 16 | (m.rgb[1] as u32) << 8 | m.rgb[2] as u32;
+            for k in 0..n_tuiles {
+                if !(tout || touchees.bits[k] || avant.as_ref().is_some_and(|a| a.bits[k])) {
+                    continue;
+                }
+                self.mat_tics[k] = self.mat_tic;
+                let (x0, y0, x1, y1) = touchees.rect(k, aw, ah);
+                let (x0, x1) = (x0.max(ax_min), x1.min(ax_max));
+                if x0 >= x1 {
+                    continue;
+                }
+                // par tranches contiguës, sans contrôle d'indice par pixel (le compilateur les vectorise)
+                for ay in y0..y1 {
+                    let (d, f) = (ay * aw as usize + x0, ay * aw as usize + x1);
+                    for (m, t) in self.mat[d..f].iter_mut().zip(&self.tampon[d..f]) {
+                        *m = mat_de(*t);
+                    }
                 }
             }
         }
+        self.touchees = Some(touchees);
         for ay in 0..if mode == 2 { 0 } else { ah as usize } {
             let v = ((ay as f32 + 0.5) * GRAIN as f32) / demi;
             let (y0, ty) = GrilleLumiere::poids_v(v);
@@ -455,6 +546,7 @@ impl Interieur {
         }
 
         // Détails fins `1×1` (mèches des chandelles, éclats d'étoiles et reflets spéculaires)
+        let _z = super::profil("int:details");
         if couche {
             self.details.clear();
             let details = &mut self.details;
@@ -1705,6 +1797,7 @@ fn nappe_vapeur(c: &mut Canevas, cx: f32, cy: f32, r: f32, a: f32, orange: f32, 
     }
     let ri = r.ceil() as i32 + 1;
     let (x0, y0) = (cx.floor() as i32, cy.floor() as i32);
+    c.marquer(x0 - ri, y0 - ri, x0 + ri + 1, y0 + ri + 1);
     for dy in -ri..=ri {
         for dx in -ri..=ri {
             let (x, y) = (x0 + dx, y0 + dy);
@@ -1746,6 +1839,7 @@ fn peindre_soupape(c: &mut Canevas, e: f32) {
                 continue;
             }
             let ligne: Vec<Mat> = (0..c.aw).map(|x| c.buf[(y * c.aw + x) as usize]).collect();
+            c.marquer(x0, y, x1, y + 1);
             for x in x0..x1 {
                 let src = x as f32 - dx;
                 let (i, f) = (src.floor() as i32, src - src.floor());
@@ -2682,11 +2776,11 @@ mod essais_soupape {
     fn la_soupape_souffle_puis_se_tait() {
         let (aw, ah) = (300, 160);
         let mut buf = vec![Mat::default(); aw * ah];
-        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5 };
+        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5, suivi: None };
         peindre_soupape(&mut c, 1.0);
         assert!(buf.iter().any(|m| m.rgb != Mat::default().rgb), "la vapeur se voit");
         let mut buf = vec![Mat::default(); aw * ah];
-        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5 };
+        let mut c = Canevas { buf: &mut buf, aw: aw as i32, ah: ah as i32, cw: 9.0, demi: 9.5, suivi: None };
         peindre_soupape(&mut c, 3.3);
         assert!(buf.iter().all(|m| m.rgb == Mat::default().rgb));
     }
@@ -2716,11 +2810,11 @@ mod essais_soupape {
                 for clock in [0i64, 5, 6, 13, 40, 401] {
                     let w = Monde { month: mois, day: jour, hour: heure, clock, weather: temps, ..Monde::default() };
                     let mut d = vec![Mat::default(); n];
-                    peindre_fenetre_ogive(&mut Canevas { buf: &mut d, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, None);
+                    peindre_fenetre_ogive(&mut Canevas { buf: &mut d, aw, ah: ah2, cw: cw as f32, demi, suivi: None }, &w, clock, None);
                     let mut k = vec![Mat::default(); n];
                     let mut l = Vec::new();
-                    peindre_fenetre_ogive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, Some(&mut l));
-                    fenetre_vive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi }, &w, clock, &l);
+                    peindre_fenetre_ogive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi, suivi: None }, &w, clock, Some(&mut l));
+                    fenetre_vive(&mut Canevas { buf: &mut k, aw, ah: ah2, cw: cw as f32, demi, suivi: None }, &w, clock, &l);
                     for (i, (a, b)) in d.iter().zip(&k).enumerate() {
                         assert!(a.rgb == b.rgb && a.mode == b.mode, "mois {mois} heure {heure} horloge {clock} : pixel {i}");
                     }
