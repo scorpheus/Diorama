@@ -126,6 +126,10 @@ pub struct Paysage {
     pub decalage: f32,
     pub vive: bool,
     sorties_vues: Vec<(Vec<i64>, sortie::Course)>,
+    /// le pied de ce qui se tient dans la cour, colonne par colonne (la plus basse rangée marquée 255 dans `bois`, sous la
+    /// ligne du sol) : la voiture plus au fond que lui passe derrière (user, 08-12 : « on est de biais… à gérer par
+    /// rapport à là où c'est dessiné ») ; ce qui ne touche pas le sol ne cache rien
+    pieds: Vec<i32>,
     /// les tuiles de `haut` touchées au dernier tic (`trace::suivre`) : ailleurs il est déjà vide
     haut_touchees: Option<(usize, Vec<bool>)>,
     /// le tic où chaque tuile de `haut` a pu changer, et le tic en cours (CHANTIER_DIORAMA_GPU.md, étape 3) : Völund ne
@@ -251,6 +255,8 @@ impl Paysage {
             self.ciel = vec![0; c.w * c.h];
             self.bois = vec![0; c.w * c.h];
             fond(&mut self.fond, &mut self.ciel, &mut self.bois, &c, &sky, w, se, plan, gala);
+            let ligne = (SOL * c.demi).ceil() as usize;
+            self.pieds = (0..c.w).map(|x| (ligne..c.h).rev().find(|&y| self.bois[y * c.w + x] == 255).map_or(i32::MIN, |y| y as i32 + 1)).collect();
             self.cle = Some(cle);
             self.fond_version += 1;
             self.masques.clear();
@@ -419,6 +425,11 @@ impl Paysage {
             if coupee && self.reference {
                 self.references.push(("roue", std::mem::take(&mut self.roue_gpu.ref_px)));
             }
+            // la voiture qui roule derrière le pied du bonhomme de neige passe derrière lui : peinte avant
+            let derriere = !gala && se == Saison::Hiver && courses.iter().any(|co| co.roule() && co.y0 + co.a(co.age).d * sortie::K < c.y(SOL + 2.1));
+            if derriere {
+                rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
+            }
             let _z = super::profil("cour:meteo");
             meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
             drop(_z);
@@ -431,7 +442,9 @@ impl Paysage {
                 dragonnets(&mut toile, &c, &sky, plan, t);
                 drop(_z);
                 let _z = super::profil("cour:rat_rod");
-                rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois);
+                if !derriere {
+                    rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
+                }
                 drop(_z);
             }
             let _z = super::profil("cour:lucioles");
@@ -789,7 +802,8 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
                 }
             }
             px[i] = pack(col);
-            bois[i] = (couvert * 255.0) as u8;
+            // 255 reste aux choses qui se tiennent dans la cour (le puits, le menhir, le tronc : `pieds`)
+            bois[i] = (couvert * 254.0) as u8;
         }
     }
     });
@@ -3212,11 +3226,11 @@ fn nappe(t: &mut Toile, pot: (f32, f32), age: f32, vie: f32, v: (f32, f32), r: (
 /// En sortie (SORTIE_RAT_ROD_20261208.md), il roule en couches et le reste attend son retour ; revenu, ce qui vole
 /// encore retombe, et son repos ne compte que depuis qu'il est garé (le chat ne monte pas sur une voiture qui roule).
 #[allow(clippy::too_many_arguments)]
-fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Monde, temps: f32, courses: &[sortie::Course], bois: &[u8]) {
+fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Monde, temps: f32, courses: &[sortie::Course], bois: &[u8], pieds: &[i32]) {
     let Some(r) = &w.rod else { return };
     let Some((bx, sol)) = place_rat_rod(c, plan) else { return };
     if let Some(co) = courses.iter().find(|co| co.roule()) {
-        sortie::peindre(t, bois, c, sky, se, co);
+        sortie::peindre(t, bois, pieds, c, sky, se, co);
         return;
     }
     let gare = courses.iter().map(|co| co.age - co.duree()).fold(f32::MAX, f32::min);

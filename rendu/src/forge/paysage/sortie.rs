@@ -319,11 +319,16 @@ impl Chemin {
 
     /// Le changement de file, en glissant de `g` : le coup de volant, l'arrière qui chasse.
     fn file_glisse(&mut self, d: f32, v: f32, g: f32) {
+        self.file_large(d, v, g, 30.0);
+    }
+
+    /// Le changement de file sur des arcs de rayon `r` : plus large, l'avant (à 46 de l'essieu arrière qui suit le
+    /// chemin) balaie moins loin vers le bord.
+    fn file_large(&mut self, d: f32, v: f32, g: f32, r: f32) {
         let delta = d - self.d;
         if delta.abs() < 0.5 {
             return;
         }
-        let r = 30.0f32;
         let a = (1.0 - delta.abs() / (2.0 * r)).clamp(-1.0, 1.0).acos();
         let sens = delta.signum() * self.cap.cos().signum();
         self.arc(r, sens * a, v, g);
@@ -394,7 +399,43 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
     if let Some(p) = plan.well {
         obstacles.push((c.x(p as f32 - 0.5), c.x(p as f32 + 9.5)));
     }
+    // le menhir et le bonhomme de neige, près du chemin dallé : on ne tourne pas sur eux
+    if c.to - c.from >= 20.0 {
+        obstacles.push((c.x(c.from + 14.0), c.x(c.from + 16.5)));
+    }
+    if c.to - c.from >= 21.0 {
+        obstacles.push((c.x(c.from + 17.3), c.x(c.from + 20.0)));
+    }
     let gene = |(a, z): (f32, f32)| obstacles.iter().map(|&(o0, o1)| (z.min(o1) - a.max(o0)).max(0.0)).sum::<f32>();
+    // le circuit des figures rapides (user, 08-12 : « on est de biais… la voiture peut prendre de la place ») : une file
+    // au fond, une devant, les roues dans la bande même en glisse, et le virage de l'une à l'autre prend toute la
+    // profondeur. Il passe derrière le puits et le menhir à l'aller, devant au retour : il en fait le tour
+    let (fa, fb) = (bande.lo + 12.0, bande.hi - 12.0);
+    let rv = ((fb - fa) / 2.0).max(6.0);
+    let mut x_lim = c.x(c.to) - 6.0;
+    if let Some(r) = plan.wheel {
+        // pas dans le ruisseau qui descend de l'étang
+        x_lim = x_lim.min(c.x(r as f32 - 14.0));
+    }
+    // les virages à l'écart de ce qui se tient : celui de droite au plus loin, celui de gauche au plus près du bord
+    let choisir = |depart: f32, fin: f32, pas: f32, emprise: &dyn Fn(f32) -> (f32, f32)| -> f32 {
+        let mut x = depart;
+        let mut meilleur = (f32::MAX, depart);
+        while (fin - x) * pas.signum() >= 0.0 {
+            let g = gene(emprise(x));
+            if g == 0.0 {
+                return x;
+            }
+            if g < meilleur.0 {
+                meilleur = (g, x);
+            }
+            x += pas;
+        }
+        meilleur.1
+    };
+    let xv_d = choisir(x_lim - rv - 10.0, x0 + 60.0, -3.0, &|x| (x - 23.0, x + rv + 10.0));
+    // la caisse entière dans la cour, pas derrière le montant de la porte
+    let xv_g = choisir(16.0 + rv + 10.0, xv_d - 120.0, 3.0, &|x| (x - rv - 10.0, x + 23.0));
     // la garée : elle dépasse sa place, s'arrête et s'y gare en marche arrière (en avant, le nez plongerait vers le fond)
     let garer = |ch: &mut Chemin| {
         ch.file(aller, 16.0);
@@ -408,8 +449,8 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
         let sens = ch.cap.cos().signum();
         if (vers - ch.x) * sens > 150.0 {
             ch.jusqua(ch.x + 40.0 * sens, v);
-            ch.file_glisse(d + 6.0, v, glisse);
-            ch.file_glisse(d, v, glisse);
+            ch.file_large(d + if d > (fa + fb) / 2.0 { -7.0 } else { 7.0 }, v, glisse, 90.0);
+            ch.file_large(d, v, glisse, 90.0);
         }
     };
     let parcours = |xt: f32, glisse: f32, tours: usize| -> Option<(Chemin, f32)> {
@@ -417,41 +458,48 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
         let mut ch = Chemin::new(x0 - ESSIEU, 0.0);
         ch.droit(4.0, 12.0);
         if matches!(figure, Figure::Slalom | Figure::Course) {
-            // lancée, au milieu de la bande : la caisse en travers y tient, roues comprises
             let vite = if figure == Figure::Course { VITE } else { 60.0 };
-            // la glisse freine à 50 px/s² : une seconde et demie en travers
-            let long = vite * vite / 100.0;
-            let mid = (bande.lo + bande.hi) / 2.0;
-            let sens = |k: usize| if hh(40 + k as i64) < 0.5 { 1.0 } else { -1.0 };
-            ch.file(mid, 30.0);
-            let mut gene_d = None;
+            // la glisse des virages, moindre si une roue sortait de la bande
+            let gv = 0.2 + glisse;
+            ch.file(fa, 30.0);
             for tour in 0..tours {
                 if figure == Figure::Slalom && tour == 0 {
-                    // des S glissés, l'ampleur tenue dans la bande (plus basse quand la police est petite)
+                    // des S glissés au milieu, l'ampleur tenue dans la bande (plus basse quand la police est petite)
+                    let mid = (fa + fb) / 2.0;
+                    ch.file(mid, 30.0);
                     let r = 18.0f32;
-                    let a = (1.0 - ((retour - aller) * 0.4).min(5.3) / (2.0 * r)).acos();
+                    let a = (1.0 - ((fb - fa) * 0.2).min(7.0) / (2.0 * r)).acos();
                     let pas = 4.0 * r * a.sin() + 8.0;
                     let mut k = 0;
-                    while ch.x + pas < xt - long - 40.0 && k < 6 {
+                    while ch.x + pas < xv_d - 60.0 && k < 6 {
                         let s = if k % 2 == 0 { 1.0 } else { -1.0 };
                         for b in [s, -s, -s, s] {
-                            ch.arc(r, b * a, 45.0, glisse.max(0.25));
+                            ch.arc(r, b * a, 45.0, glisse * 0.6);
                         }
                         ch.droit(8.0, 50.0);
                         k += 1;
                     }
+                    ch.file_large(fa, 30.0, 0.0, 90.0);
                 } else {
-                    coup(&mut ch, mid, xt - long, vite, glisse);
+                    coup(&mut ch, fa, xv_d, vite, glisse);
                 }
-                ch.jusqua(xt - long, vite);
-                ch.frein_a_main(long, vite, sens(2 * tour));
-                gene_d.get_or_insert_with(|| gene(ch.emprise(ch.p.len() - 6)));
-                coup(&mut ch, mid, xg + long, vite, glisse);
-                ch.jusqua(xg + long, vite);
-                ch.frein_a_main(long, vite, sens(2 * tour + 1));
+                ch.jusqua(xv_d, vite);
+                ch.arc(rv, PI, 38.0, gv);
+                if figure == Figure::Slalom && tour + 1 == tours {
+                    // le dernier bout du slalom au frein à main, au milieu de la bande où la caisse en travers tient,
+                    // assez loin du bord pour qu'elle y glisse retournée
+                    let long = vite * vite / 100.0;
+                    ch.file_large((fa + fb) / 2.0, 40.0, 0.0, 90.0);
+                    ch.jusqua(xv_g.max(45.0) + long, vite);
+                    ch.frein_a_main(long, vite, if hh(41) < 0.5 { 1.0 } else { -1.0 });
+                } else {
+                    coup(&mut ch, fb, xv_g, vite, glisse);
+                    ch.jusqua(xv_g, vite);
+                    ch.arc(rv, PI, 38.0, gv);
+                }
             }
             garer(&mut ch);
-            return Some((ch, gene_d.unwrap_or(0.0)));
+            return Some((ch, gene((xv_d - 23.0, xv_d + rv + 10.0))));
         }
         ch.file(aller, 22.0);
         ch.jusqua(xt, CROISIERE);
@@ -838,7 +886,9 @@ fn sol_nu(bois: &[u8], c: &Cadre, ligne: i32, x: i32, y: i32) -> bool {
 
 /// La voiture en couches au pas `p`, de bas en haut ; chaque pixel prend, dans sa couche, le voxel le plus proche du
 /// spectateur parmi quatre profondeurs (un pixel d'écran couvre 1/K de profondeur).
-fn peindre_couches(t: &mut Toile, m: &Modele, pal: &[Rgb; 19], p: &Pas, y0: f32) {
+/// `devant` : le masque des choses de la cour et leurs pieds (`Paysage::pieds`) ; un pixel de la voiture plus au fond que
+/// le pied de la chose peinte là n'est pas posé, elle passe derrière.
+fn peindre_couches(t: &mut Toile, m: &Modele, pal: &[Rgb; 19], p: &Pas, y0: f32, devant: Option<(&[u8], &[i32])>) {
     let (s, co) = p.cap.sin_cos();
     let rmax = 25.0;
     let (xa, xb) = ((p.x - rmax).floor() as i32, (p.x + rmax).ceil() as i32);
@@ -850,6 +900,7 @@ fn peindre_couches(t: &mut Toile, m: &Modele, pal: &[Rgb; 19], p: &Pas, y0: f32)
             for sx in xa..=xb {
                 let wx = sx as f32 + 0.5 - p.x;
                 let mut vu = VIDE;
+                let mut sol = 0.0;
                 for k in (0..4).rev() {
                     let wd = (sy as f32 + (k as f32 + 0.5) / 4.0 + zf - y0) / K - p.d;
                     let (u, v) = (wx * co + wd * s + dl, -wx * s + wd * co + dw);
@@ -859,10 +910,15 @@ fn peindre_couches(t: &mut Toile, m: &Modele, pal: &[Rgb; 19], p: &Pas, y0: f32)
                     let c = m.get(z, u as usize, v as usize);
                     if c != VIDE {
                         vu = c;
+                        // la rangée d'écran où ce voxel touche le sol
+                        sol = sy as f32 + (k as f32 + 0.5) / 4.0 + zf;
                         break;
                     }
                 }
-                if vu != VIDE {
+                let cache = devant.is_some_and(|(bois, pieds)| {
+                    sx >= 0 && sy >= 0 && (sx as usize) < t.w && (sy as usize) < t.h && bois[sy as usize * t.w + sx as usize] == 255 && sol < pieds[sx as usize] as f32
+                });
+                if vu != VIDE && !cache {
                     t.poser(sx, sy, pal[vu as usize], 1.0);
                 }
             }
@@ -1092,7 +1148,7 @@ fn particules(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, co: &Course, dev
 
 /// La voiture en sortie à cette image : son ombre et ses phares au sol, ce qu'elle a soulevé derrière elle, elle-même
 /// en couches, puis ce qui vole devant.
-pub(super) fn peindre(t: &mut Toile, bois: &[u8], c: &Cadre, sky: &Ciel, se: Saison, co: &Course) {
+pub(super) fn peindre(t: &mut Toile, bois: &[u8], pieds: &[i32], c: &Cadre, sky: &Ciel, se: Saison, co: &Course) {
     let ligne = (SOL * c.demi).ceil() as i32;
     let p = co.a(co.age);
     let nuit = sky.nuit;
@@ -1103,7 +1159,7 @@ pub(super) fn peindre(t: &mut Toile, bois: &[u8], c: &Cadre, sky: &Ciel, se: Sai
     for (k, q) in PALETTE.iter().enumerate() {
         pal[k] = if k as u8 == PHARE || k as u8 == FEU { hex(*q) } else { sky.lit(hex(*q), 0.0) };
     }
-    peindre_couches(t, &m, &pal, &p, co.y0);
+    peindre_couches(t, &m, &pal, &p, co.y0, (bois.len() == t.w * t.h && pieds.len() == t.w).then_some((bois, pieds)));
     particules(t, c, sky, se, co, true, p.d);
 }
 
@@ -1225,6 +1281,28 @@ mod essais {
         }
     }
 
+    /// Ce qui se tient dans la cour cache la voiture plus au fond que son pied, pas celle qui passe devant (user, 08-12 :
+    /// « on est de biais… à gérer par rapport à là où c'est dessiné »).
+    #[test]
+    fn la_voiture_passe_derriere_ce_qui_se_tient_dans_la_cour() {
+        let (w, h) = (80usize, 80usize);
+        // un pilier des colonnes 35 à 44, son pied à la rangée 50
+        let bois: Vec<u8> = (0..w * h).map(|i| if (35..45).contains(&(i % w)) && i / w < 50 { 255 } else { 0 }).collect();
+        let pieds: Vec<i32> = (0..w).map(|x| if (35..45).contains(&x) { 50 } else { i32::MAX }).collect();
+        let pal = [[200.0f32; 3]; 19];
+        let peint = |d: f32| {
+            let mut px = vec![0u32; w * h];
+            let mut t = Toile { px: &mut px, w, h };
+            let p = Pas { x: 40.0, d, ..Pas::default() };
+            peindre_couches(&mut t, &modele(0.0, 0.0, false, false), &pal, &p, 30.0, Some((&bois, &pieds)));
+            (0..h).filter(|y| px[y * w + 40] != 0).count()
+        };
+        // le dessous de la caisse touche le sol entre 30 + (d − 9) × K et 30 + (d + 9) × K : au fond (d 0, rangées 27 à
+        // 33), cachée ; devant (d 80, rangées 54 à 60), vue
+        assert_eq!(peint(0.0), 0, "derrière le pilier");
+        assert!(peint(80.0) > 10, "devant le pilier");
+    }
+
     /// Garée cap à droite, la voiture en couches a le flanc de la planche : sa silhouette touche la ligne du sol et
     /// monte de 17 rangées, plus le toit vu d'un peu haut.
     #[test]
@@ -1235,7 +1313,7 @@ mod essais {
         let p = Pas { x: 40.0, ..Pas::default() };
         let pal = [[200.0f32; 3]; 19];
         let y0 = 45.0 - 8.5 * K;
-        peindre_couches(&mut t, &modele(0.0, 0.0, false, false), &pal, &p, y0);
+        peindre_couches(&mut t, &modele(0.0, 0.0, false, false), &pal, &p, y0, None);
         let rangs: Vec<usize> = (0..h).filter(|y| (0..w).any(|x| px[y * w + x] != 0)).collect();
         assert_eq!(*rangs.last().unwrap(), 45, "le flanc proche touche le sol");
         assert!(rangs.len() >= 17 && rangs.len() <= 24, "{} rangées", rangs.len());
