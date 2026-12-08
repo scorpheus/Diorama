@@ -121,6 +121,11 @@ pub const TUILE_COUR: usize = TUILE_SUIVIE;
 
 #[derive(Default)]
 pub struct Paysage {
+    /// la sortie du rat rod (paysage/sortie.rs) : où en est l'horloge lisse au-delà du tic peint (en tics), pour placer la
+    /// voiture entre deux tics ; sa voiture roule (ou ce qu'elle a soulevé retombe) ; ses courses rejouées, gardées
+    pub decalage: f32,
+    pub vive: bool,
+    sorties_vues: Vec<(Vec<i64>, sortie::Course)>,
     /// les tuiles de `haut` touchées au dernier tic (`trace::suivre`) : ailleurs il est déjà vide
     haut_touchees: Option<(usize, Vec<bool>)>,
     /// le tic où chaque tuile de `haut` a pu changer, et le tic en cours (CHANTIER_DIORAMA_GPU.md, étape 3) : Völund ne
@@ -252,7 +257,8 @@ impl Paysage {
         }
         let t = w.clock as f32;
         // les sorties du rat rod, rejouées une fois pour l'image : ses traces, la voiture, les bêtes qui détalent
-        let courses = if gala { Vec::new() } else { sortie::courses(&c, plan, w) };
+        let courses = if gala { Vec::new() } else { sortie::courses(&c, plan, w, &mut self.sorties_vues, self.decalage) };
+        self.vive = courses.iter().any(|co| co.age >= 0.0 && co.age < co.duree() + 3.5);
         let alerte = courses.iter().filter(|co| co.age >= 0.0).map(|co| w.clock - (co.age / super::TIC).round() as i64).max();
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();

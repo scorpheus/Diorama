@@ -647,6 +647,9 @@ impl Monde {
             for a in [r.repos.as_mut(), r.gaz.as_mut(), r.cale.as_mut(), r.reprise.as_mut().map(|x| &mut x.0)].into_iter().flatten() {
                 *a += e;
             }
+            for s in &mut r.sorties {
+                s.age += e;
+            }
         }
         if let Some(r) = w.rare.as_mut() {
             r.age += e;
@@ -770,6 +773,12 @@ impl SceneForge {
 
     /// Les couches de la dernière image, si elle a été faite en couches (hors Galadriel et Route du Rhum).
     #[allow(dead_code)]
+    /// La voiture de la cour roule (ou ce qu'elle a soulevé retombe) : Völund peint alors cette scène à chaque image de
+    /// son horloge, et non à sa cadence de 150 ms (user, 08-12 : « plus de FPS » quand elle roule).
+    pub fn voiture_roule(&self) -> bool {
+        self.paysage.vive
+    }
+
     pub fn couches(&self) -> Option<Couches<'_>> {
         if !self.en_couches || !self.gpu {
             return None;
@@ -986,6 +995,9 @@ impl crate::scene::Scene for SceneForge {
                 let _c = chrono(3);
                 let plan = self.forge.cour.layout(YARD, cadre.to as i32).clone();
                 let couper = self.gpu && !VERIFIER.load(Ordering::Relaxed);
+                // la voiture en sortie se place à l'horloge lisse, entre deux tics du monde (SORTIE_RAT_ROD_20261208.md)
+                let monde_tic = etat.monde.clock + e;
+                self.paysage.decalage = self.lisse.map_or(0.0, |l| (l - monde_tic as f64).clamp(-3.0, 3.0)) as f32;
                 if let Some(z) = self.paysage.composer(couper, w, h, cadre, &monde, &plan, etat.activite == Activite::Running) {
                     zone = Some(zone.map_or(z, |a| (a.0.min(z.0), a.1.min(z.1), a.2.max(z.2), a.3.max(z.3))));
                 }

@@ -81,10 +81,11 @@ pub(super) struct Pas {
 
 /// Une sortie : sa graine (qui en tire la figure), son âge à cette image (secondes), son historique, la ligne d'écran
 /// du sol sous l'axe de la voiture garée (profondeur 0).
+#[derive(Clone)]
 pub(super) struct Course {
     pub graine: u32,
     pub age: f32,
-    pub pas: Vec<Pas>,
+    pub pas: std::sync::Arc<[Pas]>,
     pub y0: f32,
 }
 
@@ -130,20 +131,31 @@ fn au_sol(p: &Pas, u: f32, v: f32) -> (f32, f32) {
     (p.x + u * c - v * s, p.d + u * s + v * c)
 }
 
-/// Les sorties de la voiture que le monde connaît, rejouées pour la cour `c` ; rien si elle n'a pas sa place.
-pub(super) fn courses(c: &Cadre, plan: &Plan, w: &Monde) -> Vec<Course> {
-    let Some(r) = &w.rod else { return Vec::new() };
+/// Les sorties de la voiture que le monde connaît, rejouées pour la cour `c` (gardées dans `vues` tant que la cour ne
+/// change pas), à `decalage` tic après celui du monde ; rien si elle n'a pas sa place.
+pub(super) fn courses(c: &Cadre, plan: &Plan, w: &Monde, vues: &mut Vec<(Vec<i64>, Course)>, decalage: f32) -> Vec<Course> {
+    let Some(r) = &w.rod else {
+        vues.clear();
+        return Vec::new();
+    };
     let Some((bx, sol)) = place_rat_rod(c, plan) else { return Vec::new() };
-    r.sorties
-        .iter()
-        .filter(|s| s.age >= 0)
-        .filter_map(|s| {
-            let mut co = simuler(c, plan, bx, sol, s.graine)?;
-            co.age = s.age as f32 * super::super::TIC;
-            Some(co)
-        })
-        .filter(|co| co.age <= co.duree() + VIE_GOMME)
-        .collect()
+    let tic = super::super::TIC;
+    let (mut gardees, mut courses) = (Vec::new(), Vec::new());
+    for s in r.sorties.iter().filter(|s| s.age >= 0) {
+        let cle = vec![s.graine as i64, c.w as i64, c.h as i64, (c.demi * 100.0) as i64, c.from as i64, c.to as i64, bx as i64, sol as i64];
+        let co = match vues.iter().find(|(k, _)| *k == cle) {
+            Some((_, co)) => Some(co.clone()),
+            None => simuler(c, plan, bx, sol, s.graine),
+        };
+        let Some(mut co) = co else { continue };
+        gardees.push((cle, co.clone()));
+        co.age = (s.age as f32 + decalage).max(0.0) * tic;
+        if co.age <= co.duree() + VIE_GOMME {
+            courses.push(co);
+        }
+    }
+    *vues = gardees;
+    courses
 }
 
 /// Le parcours en construction : ses points (x, d, sens du chemin, vitesse visée, glisse visée, marche : 1 en avant,
@@ -372,7 +384,7 @@ fn rouler(p: &[[f32; 6]], graine: u32, y0: f32) -> Course {
         p.braque = if long.abs() > 0.5 { (av / long).atan().clamp(-0.6, 0.6) } else { 0.0 };
         p.derive_av = av - long * p.braque.tan();
     }
-    Course { graine, age: 0.0, pas, y0 }
+    Course { graine, age: 0.0, pas: pas.into(), y0 }
 }
 
 // Le modèle en voxels : les couleurs de la planche (`voiture`), une par indice.
@@ -892,7 +904,7 @@ mod essais {
                 let fin = co.pas.last().unwrap();
                 assert!((fin.x - (bx + 23) as f32).abs() < 1.0 && fin.d.abs() < 0.5, "graine {graine} : garée en {} {}", fin.x, fin.d);
                 assert!(fin.cap.rem_euclid(TAU).min(TAU - fin.cap.rem_euclid(TAU)) < 0.05, "graine {graine} : cap {}", fin.cap);
-                for p in &co.pas {
+                for p in co.pas.iter() {
                     // les quatre roues au sol de la cour
                     for (u, v) in [(-ESSIEU, -VOIE), (-ESSIEU, VOIE), (ESSIEU, -VOIE), (ESSIEU, VOIE)] {
                         let (x, d) = au_sol(p, u, v);
@@ -903,6 +915,25 @@ mod essais {
                 }
             }
         }
+    }
+
+    /// Entre deux tics du monde, la voiture avance avec l'horloge lisse (`decalage`) : peinte trente fois par seconde, elle
+    /// glisse au lieu de sauter tous les 150 ms. La course rejouée est gardée, et oubliée quand la sortie s'en va.
+    #[test]
+    fn la_voiture_avance_entre_deux_tics() {
+        use super::super::super::monde::{RatRod, SortieRod};
+        let (c, plan) = cour(148, 152, 4.75);
+        let rod = RatRod { sorties: vec![SortieRod { age: 40, graine: 0 }], ..RatRod::default() };
+        let w = Monde { rod: Some(rod), ..Monde::default() };
+        let mut vues = Vec::new();
+        let a = courses(&c, &plan, &w, &mut vues, 0.0);
+        let b = courses(&c, &plan, &w, &mut vues, 0.5);
+        assert_eq!(vues.len(), 1, "la course est gardée");
+        let (pa, pb) = (a[0].a(a[0].age), b[0].a(b[0].age));
+        assert!((b[0].age - a[0].age - 0.075).abs() < 1e-4);
+        assert!(pb.x > pa.x + 0.5, "elle a avancé d'un demi-tic : {} → {}", pa.x, pb.x);
+        let vide = Monde { rod: Some(RatRod::default()), ..Monde::default() };
+        assert!(courses(&c, &plan, &vide, &mut vues, 0.0).is_empty() && vues.is_empty());
     }
 
     /// Les trois figures sortent, et les demi-tours glissent vraiment : la caisse part en travers d'au moins 25°.
