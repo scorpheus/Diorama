@@ -511,6 +511,34 @@ mod film {
         }
     }
 
+    /// Garée, la voiture bouge : au ralenti elle frémit toutes les 1,4 s ; au repos, moteur coupé, elle se tasse de
+    /// temps en temps, plus rarement (user, 08-12 : « au repos, elle ne bouge plus… des petits à-coups »).
+    #[test]
+    fn la_voiture_garee_bouge_au_ralenti_comme_au_repos() {
+        let (cw, ch, cols) = (9i32, 19i32, 220i32);
+        let (w, h) = (cols * cw, 16 * ch);
+        let haut = |rod: Option<RatRod>, clock: i64| -> Vec<u32> {
+            let mut s = SceneForge::new();
+            s.gpu = true;
+            let monde = Monde { clock, rod, ..Monde::default() };
+            s.recevoir(Etat { recadrage: Recadrage::Full, extra: cols - 72, lit: true, activite: Activite::Running, tick: 0, monde });
+            let mut px = vec![0u32; (w * h) as usize];
+            s.peindre(&mut Image { pixels: &mut px, w: w as u32, h: h as u32, cellule: (cw as u32, ch as u32) }, 0.15, true);
+            s.couches().and_then(|k| k.cour_gpu.map(|g| g.haut.to_vec())).unwrap()
+        };
+        for repos in [None, Some(400)] {
+            let rod = RatRod { repos, ..RatRod::default() };
+            let base = haut(Some(rod.clone()), 20_000);
+            let masque: Vec<bool> = base.iter().zip(&haut(None, 20_000)).map(|(a, b)| a != b).collect();
+            // sur une minute, les tics où la caisse a bougé (plus de 60 pixels de la voiture changés)
+            let coups = (20_000i64..20_400).filter(|&k| haut(Some(rod.clone()), k).iter().zip(&base).zip(&masque).filter(|((a, b), m)| **m && a != b).count() > 60).count();
+            match repos {
+                None => assert!(coups > 40, "au ralenti : {coups} tics"),
+                Some(_) => assert!((8..=40).contains(&coups), "au repos : {coups} tics"),
+            }
+        }
+    }
+
     /// Le spectacle de la Route du Rhum au lancement d'une session, une image tous les AGES tics,
     /// l'une sous l'autre : SPECTACLE=start|finish FILM=<sortie.png> cargo test --release film_rhum -- --ignored
     /// HEURE : l'heure du jour (11 par défaut) ; COURSE=1 : le vrai départ déjà donné

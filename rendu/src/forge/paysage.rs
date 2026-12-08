@@ -3263,6 +3263,20 @@ fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Mo
         dy_ar = ((e * 20.0) as i32) & 1;
         dy_av = dy_ar;
     }
+    // au repos, moteur coupé, elle ne reste pas figée (user, 08-12 : « des petits à-coups, juste pour donner un peu de
+    // mouvement ») : de temps en temps, sans régularité, la caisse se tasse d'un pixel sur un bout, le métal qui
+    // refroidit, la suspension qui travaille. Plus rare et plus irrégulier que le frémissement du ralenti
+    if repos.is_some() && cale_fumee.is_none() {
+        let k = (now / 4.5).floor();
+        let debut = k * 4.5 + 0.5 + 3.2 * h(k as i64 * 7 + 5);
+        if h(k as i64 * 7 + 3) < 0.7 && (debut..debut + 0.3).contains(&now) {
+            if h(k as i64 * 7 + 9) < 0.5 {
+                dy_ar = 1;
+            } else {
+                dy_av = 1;
+            }
+        }
+    }
     let by = sol - 20;
     // les couleurs de la planche, à la lumière du ciel
     let frame = lit(0x2a2a2e);

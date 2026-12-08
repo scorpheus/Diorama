@@ -32,10 +32,11 @@ const MH: usize = 17;
 /// L'abscisse curviligne du parcours, pas à pas.
 const PAS_CHEMIN: f32 = 0.5;
 /// Accélération, freinage, vitesse de croisière, en pixels d'art par seconde (lent : le pixel art de la cour va lentement,
-/// user, 01-12).
+/// user, 01-12) ; lancée, elle accélère et freine plus fort (`rouler`), et la course va à `VITE`.
 const ACC: f32 = 22.0;
 const FREIN: f32 = 34.0;
 const CROISIERE: f32 = 34.0;
+const VITE: f32 = 72.0;
 /// Une sortie ne dure jamais plus : Völund n'en lance pas d'autre avant.
 pub const DUREE_MAX: f32 = 58.0;
 /// Combien de temps la gomme reste sur les dalles.
@@ -52,14 +53,18 @@ pub(super) enum Figure {
     Slalom,
     /// un demi-tour plus tôt, et la toupie sur les dalles (un tour et demi)
     Toupie,
+    /// la course (user, 08-12 : « qu'elle fasse de la piste… qu'elle glisse… elle fait pas de la course ») : deux ou
+    /// trois tours de cour lancée, des coups de volant glissés, un demi-tour au frein à main à chaque bout
+    Course,
 }
 
 impl Figure {
     pub(super) fn de(graine: u32) -> Figure {
-        match graine % 3 {
+        match graine % 4 {
             0 => Figure::Boucle,
             1 => Figure::Slalom,
-            _ => Figure::Toupie,
+            2 => Figure::Toupie,
+            _ => Figure::Course,
         }
     }
 }
@@ -207,6 +212,25 @@ impl Chemin {
         }
         self.cap -= PI;
         self.marche = 1.0;
+    }
+
+    /// Le demi-tour au frein à main : lancée, la caisse part en travers et pivote de `sens` × π en glissant tout droit
+    /// sur `long`, jusqu'à s'arrêter retournée ; le chemin repart alors dans l'autre sens, en marche avant. Ce n'est pas
+    /// une toupie : elle file pendant qu'elle tourne (user, 08-12 : « qu'elle arrive, qu'elle se décale, qu'elle glisse »).
+    fn frein_a_main(&mut self, long: f32, v: f32, sens: f32) {
+        let n = (long / PAS_CHEMIN).ceil().max(2.0) as usize;
+        for i in 1..=n {
+            // freinage régulier sur `long` : au tiers du chemin, le tiers du temps n'est pas passé ; la caisse tourne au
+            // fil du temps, pas du chemin (sinon elle pivote d'un coup au début, puis reste plantée)
+            let f = i as f32 / n as f32;
+            let tau = 1.0 - (1.0 - f).max(0.0).sqrt();
+            self.avancer(long / n as f32, 0.0, v * (1.0 - f).sqrt(), sens * PI * tau * tau * (3.0 - 2.0 * tau));
+        }
+        if let Some(q) = self.p.last_mut() {
+            q[3] = 0.0;
+        }
+        // la caisse visée (cap + glisse) ne saute pas : le cap prend la glisse, qui retombe à zéro
+        self.cap += sens * PI;
     }
 
     /// Le cap de la caisse : celui du chemin en avant, l'opposé en arrière.
@@ -371,29 +395,65 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
         obstacles.push((c.x(p as f32 - 0.5), c.x(p as f32 + 9.5)));
     }
     let gene = |(a, z): (f32, f32)| obstacles.iter().map(|&(o0, o1)| (z.min(o1) - a.max(o0)).max(0.0)).sum::<f32>();
-    let parcours = |xt: f32, glisse: f32| -> Option<(Chemin, f32)> {
+    // la garée : elle dépasse sa place, s'arrête et s'y gare en marche arrière (en avant, le nez plongerait vers le fond)
+    let garer = |ch: &mut Chemin| {
+        ch.file(aller, 16.0);
+        ch.jusqua(x0 + 30.0, 22.0);
+        ch.recule();
+        ch.file(0.0, 12.0);
+        ch.jusqua(x0 - ESSIEU, 10.0);
+    };
+    // le coup de volant glissé en pleine ligne : vers le devant, puis retour à la file `d`
+    let coup = |ch: &mut Chemin, d: f32, vers: f32, v: f32, glisse: f32| {
+        let sens = ch.cap.cos().signum();
+        if (vers - ch.x) * sens > 150.0 {
+            ch.jusqua(ch.x + 40.0 * sens, v);
+            ch.file_glisse(d + 6.0, v, glisse);
+            ch.file_glisse(d, v, glisse);
+        }
+    };
+    let parcours = |xt: f32, glisse: f32, tours: usize| -> Option<(Chemin, f32)> {
         // le parcours est celui de l'essieu arrière, à 14 derrière le centre
         let mut ch = Chemin::new(x0 - ESSIEU, 0.0);
         ch.droit(4.0, 12.0);
-        ch.file(aller, 22.0);
-        if figure == Figure::Slalom {
-            // au milieu de la bande, pour onduler vers le fond comme vers le devant
-            ch.file((aller + retour) / 2.0, 26.0);
-            // l'ampleur des S tient dans la bande (plus basse quand la police est petite)
-            let r = 18.0f32;
-            let a = (1.0 - ((retour - aller) * 0.4).min(5.3) / (2.0 * r)).acos();
-            let long = 4.0 * r * a.sin() + 6.0;
-            let mut k = 0;
-            while ch.x + long < xt - 20.0 && k < 6 {
-                let s = if k % 2 == 0 { 1.0 } else { -1.0 };
-                for b in [s, -s, -s, s] {
-                    ch.arc(r, b * a, 26.0, 0.3);
+        if matches!(figure, Figure::Slalom | Figure::Course) {
+            // lancée, au milieu de la bande : la caisse en travers y tient, roues comprises
+            let vite = if figure == Figure::Course { VITE } else { 60.0 };
+            // la glisse freine à 50 px/s² : une seconde et demie en travers
+            let long = vite * vite / 100.0;
+            let mid = (bande.lo + bande.hi) / 2.0;
+            let sens = |k: usize| if hh(40 + k as i64) < 0.5 { 1.0 } else { -1.0 };
+            ch.file(mid, 30.0);
+            let mut gene_d = None;
+            for tour in 0..tours {
+                if figure == Figure::Slalom && tour == 0 {
+                    // des S glissés, l'ampleur tenue dans la bande (plus basse quand la police est petite)
+                    let r = 18.0f32;
+                    let a = (1.0 - ((retour - aller) * 0.4).min(5.3) / (2.0 * r)).acos();
+                    let pas = 4.0 * r * a.sin() + 8.0;
+                    let mut k = 0;
+                    while ch.x + pas < xt - long - 40.0 && k < 6 {
+                        let s = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        for b in [s, -s, -s, s] {
+                            ch.arc(r, b * a, 45.0, glisse.max(0.25));
+                        }
+                        ch.droit(8.0, 50.0);
+                        k += 1;
+                    }
+                } else {
+                    coup(&mut ch, mid, xt - long, vite, glisse);
                 }
-                ch.droit(6.0, 30.0);
-                k += 1;
+                ch.jusqua(xt - long, vite);
+                ch.frein_a_main(long, vite, sens(2 * tour));
+                gene_d.get_or_insert_with(|| gene(ch.emprise(ch.p.len() - 6)));
+                coup(&mut ch, mid, xg + long, vite, glisse);
+                ch.jusqua(xg + long, vite);
+                ch.frein_a_main(long, vite, sens(2 * tour + 1));
             }
-            ch.file(aller, 26.0);
+            garer(&mut ch);
+            return Some((ch, gene_d.unwrap_or(0.0)));
         }
+        ch.file(aller, 22.0);
         ch.jusqua(xt, CROISIERE);
         let i0 = ch.p.len();
         if !demi_tour(&mut ch, &bande) {
@@ -411,32 +471,28 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
         if figure == Figure::Toupie {
             // la toupie sur les dalles, puis elle se remet droite
             ch.arc(demi, 3.0 * PI, 13.0, 1.0);
-            ch.file(aller, 16.0);
-        } else {
-            if !demi_tour(&mut ch, &bande) {
-                return None;
-            }
-            ch.file(aller, 16.0);
+        } else if !demi_tour(&mut ch, &bande) {
+            return None;
         }
-        // elle dépasse sa place, s'arrête et s'y gare en marche arrière : en avant, le nez plongerait vers le fond
-        ch.jusqua(x0 + 30.0, 22.0);
-        ch.recule();
-        ch.file(0.0, 12.0);
-        ch.jusqua(x0 - ESSIEU, 10.0);
+        garer(&mut ch);
         Some((ch, g))
     };
     let mut porte = (xd - xt_min).min(380.0);
-    for _ in 0..6 {
-        // la manœuvre de droite à l'écart du puits et du tronc : les places tirées comme avant ; si le puits ou le tronc
-        // les gênent toutes, la cour balayée de 12 en 12 depuis la droite, jusqu'à 50 de la place de la voiture
+    // la course fait trois tours d'une cour étroite, deux d'une large
+    let tours0: usize = if xd - xg > 520.0 { 2 } else { 3 };
+    for essai in 0..6 {
+        let tours = tours0.saturating_sub(essai).max(1);
+        // le demi-tour de droite à l'écart du puits et du tronc : les places tirées ; si le puits ou le tronc les gênent
+        // toutes, la cour balayée de 12 en 12 depuis la droite, jusqu'à 50 de la place de la voiture
         let tirees = (0..4).map(|k| match figure {
             Figure::Toupie => xt_min + porte * (0.1 + 0.3 * hh(1 + 7 * k)),
+            Figure::Course | Figure::Slalom => xd - porte * 0.25 * hh(1 + 7 * k),
             _ => xt_min + porte * (0.5 * hh(1 + 7 * k) + if k == 0 { 0.5 } else { 0.0 }),
         });
         let balayees = (0..60).map(|j| xd - 12.0 * j as f32 - 6.0 * hh(99)).take_while(|&xt| xt >= x0 + 50.0);
         let mut meilleur: Option<(f32, f32)> = None;
         for xt in tirees.chain(balayees) {
-            if let Some((_, g)) = parcours(xt, 0.0) {
+            if let Some((_, g)) = parcours(xt, 0.0, tours) {
                 if meilleur.is_none_or(|(_, m)| g < m) {
                     meilleur = Some((xt, g));
                 }
@@ -446,11 +502,15 @@ fn simuler(c: &Cadre, plan: &Plan, bx: i32, sol: i32, graine: u32) -> Option<Cou
             }
         }
         let Some((xt, _)) = meilleur else { return None };
-        // la glisse du coup de volant, moindre si une roue sortait de la bande (petite police)
-        let co = [0.55, 0.4, 0.25, 0.0]
+        // la glisse des coups de volant, moindre si une roue sortait de la bande (petite police)
+        let Some(co) = [0.55, 0.4, 0.25, 0.0]
             .iter()
-            .filter_map(|&g| parcours(xt, g).map(|(ch, _)| rouler(&ch.p, graine, y0)))
-            .find(|co| dans_la_bande(co, c))?;
+            .filter_map(|&g| parcours(xt, g, tours).map(|(ch, _)| rouler(&ch.p, graine, y0)))
+            .find(|co| dans_la_bande(co, c))
+        else {
+            porte *= 0.6;
+            continue;
+        };
         if co.duree() <= DUREE_MAX {
             return Some(co);
         }
@@ -483,21 +543,30 @@ fn rouler(p: &[[f32; 6]], graine: u32, y0: f32) -> Course {
             (a..=b).map(|k| p[k][4]).sum::<f32>() / (b - a + 1) as f32
         })
         .collect();
+    // le cap visé de la caisse (le chemin plus la glisse), adouci de même : continu même quand le frein à main passe la
+    // glisse au cap
+    let brut: Vec<f32> = p.iter().map(|q| q[2] - if q[5] < 0.0 { PI } else { 0.0 } + q[4]).collect();
+    let visee: Vec<f32> = (0..n)
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(12), (i + 12).min(n - 1));
+            (a..=b).map(|k| brut[k]).sum::<f32>() / (b - a + 1) as f32
+        })
+        .collect();
+    // lancée, elle accélère et freine plus fort
+    let acc = |i: usize| ACC.max(p[i][3] * 0.75);
     let mut v = vec![0f32; n];
     for i in 1..n {
-        v[i] = p[i][3].min((v[i - 1] * v[i - 1] + 2.0 * ACC * ds[i]).sqrt());
+        v[i] = p[i][3].min((v[i - 1] * v[i - 1] + 2.0 * acc(i) * ds[i]).sqrt());
     }
     v[n - 1] = 0.0;
     for i in (0..n - 1).rev() {
-        v[i] = v[i].min((v[i + 1] * v[i + 1] + 2.0 * FREIN * ds[i + 1]).sqrt());
+        v[i] = v[i].min((v[i + 1] * v[i + 1] + 2.0 * FREIN.max(p[i][3] * 1.1) * ds[i + 1]).sqrt());
     }
     let mut t = vec![0f32; n];
     for i in 1..n {
         t[i] = t[i - 1] + ds[i] / ((v[i] + v[i - 1]) * 0.5).max(0.8);
     }
     let total = t[n - 1];
-    // le cap de la caisse le long du chemin : celui du chemin en avant, l'opposé en arrière
-    let corps: Vec<f32> = p.iter().map(|q| q[2] - if q[5] < 0.0 { PI } else { 0.0 }).collect();
     let dtf = DT / FIN as f32;
     let (w0, zeta) = (7.0f32, 0.42f32);
     let (mut psi, mut om, mut roue) = (0.0f32, 0.0f32, 0.0f32);
@@ -512,9 +581,9 @@ fn rouler(p: &[[f32; 6]], graine: u32, y0: f32) -> Course {
         }
         let f = ((tt - t[j]) / (t[j + 1] - t[j]).max(1e-6)).clamp(0.0, 1.0);
         let l = |a: f32, b: f32| a + (b - a) * f;
-        let (x, d, cap, vv, gl) = (l(p[j][0], p[j + 1][0]), l(p[j][1], p[j + 1][1]), l(corps[j], corps[j + 1]), l(v[j], v[j + 1]), l(g[j], g[j + 1]));
+        let (x, d, vv, gl) = (l(p[j][0], p[j + 1][0]), l(p[j][1], p[j + 1][1]), l(v[j], v[j + 1]), l(g[j], g[j + 1]));
         let vv = vv * p[j + 1][5];
-        let cible = cap + gl;
+        let cible = l(visee[j], visee[j + 1]);
         let dcible = cible_av.map_or(0.0, |a| (cible - a) / dtf);
         cible_av = Some(cible);
         if k > 0 {
@@ -1083,22 +1152,44 @@ mod essais {
         }
     }
 
-    /// Les demi-tours se font en manœuvre (avant, arrière, avant…), jamais en pivotant sur place, et jamais devant le
-    /// puits (user, 08-12 : « elle tourne sur elle-même… au milieu du puits ») ; toutes les cours ont leur sortie.
+    /// Les demi-tours calmes se font en manœuvre (avant, arrière, avant…), jamais en pivotant sur place ni devant le
+    /// puits (user, 08-12 : « elle tourne sur elle-même… au milieu du puits ») ; la course et le slalom vont vite et
+    /// font leurs demi-tours au frein à main, la caisse en travers de sa route (« qu'elle glisse… de la course »).
+    /// Toutes les cours ont leurs sorties.
     #[test]
-    fn le_demi_tour_est_une_manoeuvre_a_l_ecart_du_puits() {
+    fn les_demi_tours_en_manoeuvre_ou_au_frein_a_main() {
         for (colonnes, h, demi) in [(148, 152, 4.75), (110, 152, 4.75), (190, 128, 4.0), (300, 168, 5.25), (220, 152, 4.75)] {
             let (c, plan) = cour(colonnes, h, demi);
             let (bx, sol) = place_rat_rod(&c, &plan).expect("la voiture a sa place");
             let puits = plan.well.map(|p| (c.x(p as f32), c.x(p as f32 + 9.0)));
-            for graine in 0..12u32 {
+            for graine in 0..16u32 {
+                let figure = Figure::de(graine);
                 let co = simuler(&c, &plan, bx, sol, graine).unwrap_or_else(|| panic!("{colonnes} : graine {graine} sans sortie"));
-                // la garée en marche arrière fait une bascule ; chaque demi-tour en manœuvre, deux au moins
                 let bascules = co.pas.windows(2).filter(|w| w[0].v * w[1].v < 0.0).count();
-                let manoeuvres = if Figure::de(graine) == Figure::Toupie { 1 } else { 2 };
-                assert!(bascules > 2 * manoeuvres, "{colonnes} : graine {graine}, {bascules} bascules");
-                let devant = co.pas.iter().filter(|p| p.v.abs() < 12.0 && p.d.abs() > 3.0 && puits.is_some_and(|(a, z)| p.x + 23.0 > a && p.x - 23.0 < z)).count();
-                assert_eq!(devant, 0, "{colonnes} : graine {graine} manœuvre devant le puits");
+                let pointe = co.pas.iter().map(|p| p.v.abs()).fold(0.0f32, f32::max);
+                // l'angle entre la caisse et sa route, quand elle file
+                let travers = co.pas.windows(2).filter(|w| w[0].v.abs() > 15.0).map(|w| {
+                    let route = (w[1].d - w[0].d).atan2(w[1].x - w[0].x);
+                    let e = (w[0].cap - route).rem_euclid(TAU);
+                    e.min(TAU - e)
+                }).fold(0.0f32, f32::max);
+                let ici = format!("{colonnes} : graine {graine} {figure:?}, {:.0} s, {bascules} bascules, pointe {pointe:.0}, travers {travers:.2}", co.duree());
+                match figure {
+                    Figure::Boucle | Figure::Toupie => {
+                        let manoeuvres = if figure == Figure::Toupie { 1 } else { 2 };
+                        assert!(bascules > 2 * manoeuvres, "{ici}");
+                        let devant = co.pas.iter().filter(|p| p.v.abs() < 12.0 && p.d.abs() > 3.0 && puits.is_some_and(|(a, z)| p.x + 23.0 > a && p.x - 23.0 < z)).count();
+                        assert_eq!(devant, 0, "{ici} : manœuvre devant le puits");
+                    }
+                    Figure::Slalom | Figure::Course => {
+                        assert!(pointe > 50.0 && travers > 1.2, "{ici}");
+                    }
+                }
+                if std::env::var("RELEVE").is_ok() {
+                    // quand la caisse passe en travers (le premier demi-tour)
+                    let k = co.pas.iter().position(|p| (p.cap.rem_euclid(TAU) - PI / 2.0).abs() < 0.15 || (p.cap.rem_euclid(TAU) - 1.5 * PI).abs() < 0.15);
+                    println!("{ici}, en travers à {:?} s", k.map(|k| k as f32 * DT));
+                }
             }
         }
     }
@@ -1121,13 +1212,13 @@ mod essais {
         let vide = Monde { rod: Some(RatRod::default()), ..Monde::default() };
         assert!(courses(&c, &plan, &vide, &mut vues, 0.0).is_empty() && vues.is_empty());
     }
-
+    /// Les quatre figures sortent, et chacune glisse vraiment : la caisse part en travers d'au moins 25°.
     /// Les trois figures sortent, et les demi-tours glissent vraiment : la caisse part en travers d'au moins 25°.
     #[test]
-    fn les_trois_figures_glissent() {
+    fn les_quatre_figures_glissent() {
         let (c, plan) = cour(148, 152, 4.75);
         let (bx, sol) = place_rat_rod(&c, &plan).unwrap();
-        for graine in 0..3u32 {
+        for graine in 0..4u32 {
             let co = simuler(&c, &plan, bx, sol, graine).expect("la cour de l'appli a la place");
             let travers = co.pas.iter().map(|p| (p.derive_ar / p.v.max(1.0)).abs()).fold(0.0f32, f32::max);
             assert!(travers > 0.42, "{:?} : la caisse ne part pas en travers ({travers})", Figure::de(co.graine));
