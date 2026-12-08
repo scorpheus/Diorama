@@ -460,6 +460,37 @@ mod film {
         std::fs::write(std::env::var("FILM").unwrap(), super::png(&out, ((vue + 4) * n) as u32, h as u32)).unwrap();
     }
 
+    /// La sortie du rat rod (paysage/sortie.rs), la cour seule, une image par âge de la sortie, l'une sous l'autre :
+    /// FILM=<sortie.png> cargo test --release film_sortie -- --ignored
+    /// GRAINE (0 : boucle, 1 : slalom, 2 : toupie), MOIS (7), HEURE (12.5), AGES (en secondes, séparés par des virgules),
+    /// HAUT (le haut de la bande gardée, en pixels d'écran : 196)
+    #[test]
+    #[ignore]
+    fn film_sortie() {
+        let (cw, ch, cols) = (9i32, 19i32, 220i32);
+        let (w, h) = (cols * cw, 16 * ch);
+        let var = |n: &str, d: f64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let ages: Vec<f64> = std::env::var("AGES").unwrap_or("1,4,8,12,16,20,26,32".into()).split(',').filter_map(|s| s.parse().ok()).collect();
+        let haut = var("HAUT", 196.0) as i32;
+        let hv = h - haut;
+        let mut out = vec![0xFF16_1616u32; (w * (hv + 4) * ages.len() as i32) as usize];
+        for (i, age) in ages.iter().enumerate() {
+            let rod = RatRod { sorties: vec![SortieRod { age: (age / 0.15).round() as i64, graine: var("GRAINE", 0.0) as u32 }], ..RatRod::default() };
+            let monde = Monde { clock: 20_000, month: var("MOIS", 7.0) as i32, hour: var("HEURE", 12.5), rod: Some(rod), ..Monde::default() };
+            let mut s = SceneForge::new();
+            s.recevoir(Etat { recadrage: Recadrage::Full, extra: cols - 72, lit: true, activite: Activite::Running, tick: 0, monde });
+            let mut px = vec![0u32; (w * h) as usize];
+            s.peindre(&mut Image { pixels: &mut px, w: w as u32, h: h as u32, cellule: (cw as u32, ch as u32) }, 0.15, true);
+            for y in 0..hv {
+                for x in 0..w {
+                    let p = px[((haut + y) * w + x) as usize];
+                    out[((i as i32 * (hv + 4) + y) * w + x) as usize] = if p >> 24 == 0 { 0xFF0C_0C0C } else { p };
+                }
+            }
+        }
+        std::fs::write(std::env::var("FILM").unwrap(), super::png(&out, w as u32, ((hv + 4) * ages.len() as i32) as u32)).unwrap();
+    }
+
     /// Le spectacle de la Route du Rhum au lancement d'une session, une image tous les AGES tics,
     /// l'une sous l'autre : SPECTACLE=start|finish FILM=<sortie.png> cargo test --release film_rhum -- --ignored
     /// HEURE : l'heure du jour (11 par défaut) ; COURSE=1 : le vrai départ déjà donné

@@ -17,6 +17,9 @@ use super::monde::{Monde, Rarete, Saison};
 use super::pixels::hasard;
 use super::trace::{fois, hex, mix, mul, pack, palier, paliers, smooth, unpack, Rgb, Toile};
 
+/// La sortie du rat rod : son parcours, la voiture en couches, ses traces et ses particules (SORTIE_RAT_ROD_20261208.md).
+mod sortie;
+
 /// Le pixel d'art de la cour fine, en pixels d'écran : 2 × 2 (1 pixel d'art = 4 vrais pixels), sans tramage.
 pub const GRAIN: usize = 2;
 const PALIERS: u8 = 3;
@@ -248,6 +251,9 @@ impl Paysage {
             self.masques.clear();
         }
         let t = w.clock as f32;
+        // les sorties du rat rod, rejouées une fois pour l'image : ses traces, la voiture, les bêtes qui détalent
+        let courses = if gala { Vec::new() } else { sortie::courses(&c, plan, w) };
+        let alerte = courses.iter().filter(|co| co.age >= 0.0).map(|co| w.clock - (co.age / super::TIC).round() as i64).max();
         let mut buf = std::mem::take(&mut self.buf);
         buf.clear();
         let coupee = self.coupee;
@@ -389,6 +395,11 @@ impl Paysage {
             } else {
                 toile
             };
+            // les traces des roues, sur le sol nu, sous tout ce qui se tient dans la cour
+            if !courses.is_empty() {
+                let _z = super::profil("cour:traces");
+                sortie::traces(&mut toile, &self.bois, &c, &sky, se, &courses);
+            }
             let _z = super::profil("cour:arbre");
             arbre(&mut toile, &c, &sky, plan, se, t, if coupee { Partie::Vivant } else { Partie::Tout });
             drop(_z);
@@ -410,11 +421,11 @@ impl Paysage {
             }
             if !gala {
                 let _z = super::profil("cour:betes");
-                petites_betes(&mut toile, &c, &sky, plan, se, t);
+                petites_betes(&mut toile, &c, &sky, plan, se, t, alerte);
                 dragonnets(&mut toile, &c, &sky, plan, t);
                 drop(_z);
                 let _z = super::profil("cour:rat_rod");
-                rat_rod(&mut toile, &c, &sky, plan, se, w, t);
+                rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois);
                 drop(_z);
             }
             let _z = super::profil("cour:lucioles");
@@ -3192,10 +3203,17 @@ fn nappe(t: &mut Toile, pot: (f32, f32), age: f32, vie: f32, v: (f32, f32), r: (
 /// neige s'épaissit sur le toit et un chat vient dormir sur le toit encore tiède ; à la reprise, les essuie-glaces
 /// balaient le givre ; au commit, un coup de gaz ; au test raté, il cale ; une session t'attend, les warnings
 /// battent ; la nuit, phares, feux arrière et flaque de lumière jaune.
+/// En sortie (SORTIE_RAT_ROD_20261208.md), il roule en couches et le reste attend son retour ; revenu, ce qui vole
+/// encore retombe, et son repos ne compte que depuis qu'il est garé (le chat ne monte pas sur une voiture qui roule).
 #[allow(clippy::too_many_arguments)]
-fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Monde, temps: f32) {
+fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Monde, temps: f32, courses: &[sortie::Course], bois: &[u8]) {
     let Some(r) = &w.rod else { return };
     let Some((bx, sol)) = place_rat_rod(c, plan) else { return };
+    if let Some(co) = courses.iter().find(|co| co.roule()) {
+        sortie::peindre(t, bois, c, sky, se, co);
+        return;
+    }
+    let gare = courses.iter().map(|co| co.age - co.duree()).fold(f32::MAX, f32::min);
     let tic = super::TIC;
     let s = |a: i64| a as f32 * tic;
     let now = temps * tic;
@@ -3205,7 +3223,7 @@ fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Mo
         Saison::Automne | Saison::Printemps => 0.55,
         Saison::Ete => 0.0,
     };
-    let repos = r.repos.map(s);
+    let repos = r.repos.map(s).map(|e| e.min(gare));
     let gaz = r.gaz.map(s).filter(|e| *e < 3.5);
     // calé 3,6 s, puis sa toux s'en va encore 2,4 s
     let cale_fumee = r.cale.map(s).filter(|e| *e < 6.0);
@@ -3444,6 +3462,9 @@ fn rat_rod(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, w: &Mo
         }
     }
     paliers(PALIERS);
+    for co in courses {
+        sortie::retombees(t, c, sky, se, co);
+    }
 }
 
 // Les petites bêtes de la cour, dessinées à la main en lettres (un pixel d'art par lettre), vues de côté, tournées vers
@@ -3475,7 +3496,10 @@ fn lettres(t: &mut Toile, x: i32, y: i32, image: &[&str], miroir: bool, couleur:
 /// La vie de la cour, de temps en temps (user, 13-11 : « plus de vie dans la cour ») : un lapin sort du bois, fait
 /// quelques bonds dans le pré, s'assied, regarde alentour et rentre ; un écureuil grimpe au tronc jusqu'à la couronne ;
 /// un poisson saute dans le ruisseau du moulin ; des papillons dansent sur le pré au printemps et l'été.
-fn petites_betes(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32) {
+/// `alerte` : le tic où le rat rod est parti pour sa dernière sortie ; le lapin dehors détale à grands bonds et se
+/// cache, l'écureuil file dans la couronne (user, 08-12).
+#[allow(clippy::too_many_arguments)]
+fn petites_betes(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, temps: f32, alerte: Option<i64>) {
     if sky.orage {
         return;
     }
@@ -3510,10 +3534,13 @@ fn petites_betes(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, 
     if !sky.nuit && droite - (c.from + 46.0) > 10.0 {
         let (periode, tour) = (1100, tic.div_euclid(1100));
         let a = tic.rem_euclid(periode);
-        if a < 220 {
+        // parti pendant qu'il était dehors : il détale 16 tics vers le pré, puis se cache jusqu'à sa prochaine sortie ; parti
+        // moins d'une minute avant qu'il sorte (la voiture roule encore) : il ne sort pas
+        let fuite = alerte.map(|al| (al - (tic - a), tic - al)).filter(|&(debut, e)| (-400..220).contains(&debut) && e >= 0);
+        if a < 220 && fuite.is_none_or(|(debut, e)| debut >= 0 && e < 16) {
             let u0 = c.from + 46.0 + h(tour * 13 + 1) * (droite - c.from - 56.0);
             let pas = 1.2f32;
-            let (bonds, dans_bond, sens) = if a < 60 {
+            let pose = |a: i64| if a < 60 {
                 ((a / 15) as f32 + (a % 15).min(6) as f32 / 6.0, a % 15 < 6, 1)
             } else if a < 140 {
                 (4.0, false, if a < 100 { 1 } else { -1 })
@@ -3523,7 +3550,18 @@ fn petites_betes(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, 
             } else {
                 (0.0, false, -1)
             };
-            let saut = if dans_bond { ((a % 15) as f32 / 6.0 * std::f32::consts::PI).sin() * 3.0 } else { 0.0 };
+            let (bonds, dans_bond, sens, saut) = match fuite {
+                Some((debut, e)) => {
+                    let (b, _, _) = pose(debut);
+                    let dans = e % 4 < 2;
+                    let saut = if dans { ((e % 4) as f32 / 2.0 * std::f32::consts::PI).sin() * 4.0 } else { 0.0 };
+                    (b + ((e / 4) as f32 + (e % 4).min(2) as f32 / 2.0) * 2.5, dans, 1, saut)
+                }
+                None => {
+                    let (b, dans, sens) = pose(a);
+                    (b, dans, sens, if dans { ((a % 15) as f32 / 6.0 * std::f32::consts::PI).sin() * 3.0 } else { 0.0 })
+                }
+            };
             let image: &[&str] = if dans_bond { &LAPIN_BOND } else { &LAPIN_ASSIS };
             let (x, y) = (c.x(u0 + bonds * pas).round() as i32, (c.y(29.7) - saut).round() as i32 - image.len() as i32);
             lettres(t, x, y, image, sens < 0, &pal);
@@ -3534,9 +3572,15 @@ fn petites_betes(t: &mut Toile, c: &Cadre, sky: &Ciel, plan: &Plan, se: Saison, 
     if !sky.nuit && !hiver && room >= 30.0 {
         let (tx, r) = (plan.tree.0 as f32 + 0.5, plan.tree.1 as f32);
         let a = tic.rem_euclid(800);
-        if a < 90 {
+        // parti pendant qu'il grimpait : il file dans la couronne quatre fois plus vite, et y reste
+        let fuite = alerte.map(|al| (al - (tic - a), tic - al)).filter(|&(debut, e)| (-400..90).contains(&debut) && e >= 0);
+        let f = match fuite {
+            Some((debut, e)) => (debut as f32 / 70.0).min(1.0) + e as f32 / 17.0,
+            None => (a as f32 / 70.0).min(1.0),
+        };
+        if a < 90 && fuite.is_none_or(|(debut, _)| debut >= 0 && f < 1.0) {
             let (v_bas, v_haut) = (26.5f32, r + 0.5 + r * 0.75);
-            let f = (a as f32 / 70.0).min(1.0);
+            let f = f.min(1.0);
             let v = v_bas + (v_haut - v_bas) * f;
             let image: &[&str] = if a < 70 && (a / 2) % 2 == 0 { &ECUREUIL } else { &ECUREUIL_2 };
             let (x, y) = (c.x(tx).round() as i32 - 4, c.y(v).round() as i32 - image.len() as i32);

@@ -151,6 +151,17 @@ pub struct RatRod {
     /// une session t'attend : les warnings battent
     #[serde(default)]
     pub attend: bool,
+    /// ses sorties dans la cour, la plus récente en dernier, tant que leurs traces se voient (paysage/sortie.rs)
+    #[serde(default)]
+    pub sorties: Vec<SortieRod>,
+}
+
+/// Une sortie du rat rod dans la cour (Völund, SORTIE_RAT_ROD_20261208.md) : depuis combien de tics elle a commencé, et
+/// sa graine, qui en tire la figure (boucle, slalom, toupie : graine % 3) et le reste.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct SortieRod {
+    pub age: i64,
+    pub graine: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
