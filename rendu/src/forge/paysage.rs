@@ -268,7 +268,7 @@ impl Paysage {
         }
         let t = w.clock as f32;
         // les sorties du rat rod, rejouées une fois pour l'image : ses traces, la voiture, les bêtes qui détalent
-        let courses = if gala { Vec::new() } else { sortie::courses(&c, plan, w, &mut self.sorties_vues, self.decalage) };
+        let courses = sortie::courses(&c, plan, w, &mut self.sorties_vues, self.decalage);
         self.vive = courses.iter().any(|co| co.age >= 0.0 && co.age < co.duree() + 3.5);
         let alerte = courses.iter().filter(|co| co.age >= 0.0).map(|co| w.clock - (co.age / super::TIC).round() as i64).max();
         let mut buf = std::mem::take(&mut self.buf);
@@ -431,30 +431,30 @@ impl Paysage {
                 self.references.push(("roue", std::mem::take(&mut self.roue_gpu.ref_px)));
             }
             // la voiture qui roule derrière le pied du bonhomme de neige passe derrière lui : peinte avant
-            let derriere = !gala && se == Saison::Hiver && courses.iter().any(|co| co.roule() && co.y0 + co.a(co.age).d * sortie::K < c.y(SOL + 2.1));
+            let derriere = se == Saison::Hiver && courses.iter().any(|co| co.roule() && co.y0 + co.a(co.age).d * sortie::K < c.y(SOL + 2.1));
             if derriere {
                 rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
             }
             let _z = super::profil("cour:meteo");
-            meteo_et_menhir(&mut toile, &c, &sky, se, gala, t);
+            meteo_et_menhir(&mut toile, &c, &sky, se, t);
             drop(_z);
             if w.banquet && !gala {
                 banquet(&mut toile, &c, &sky, t);
             }
-            if !gala {
-                let _z = super::profil("cour:betes");
-                petites_betes(&mut toile, &c, &sky, plan, se, t, alerte);
-                dragonnets(&mut toile, &c, &sky, plan, t);
-                drop(_z);
-                let _z = super::profil("cour:rat_rod");
-                if !derriere {
-                    rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
-                }
-                drop(_z);
-                let _z = super::profil("cour:rodeur");
-                rodeur::rodeur(&mut toile, &c, plan, t, &courses);
-                drop(_z);
+            // la cour est la même pour tous, Galadriel comprise (user, 08-12) : seuls l'avant-toit, le téléphérique,
+            // le chemin dallé et la lueur de la porte tiennent à la forge et restent hors de son belvédère
+            let _z = super::profil("cour:betes");
+            petites_betes(&mut toile, &c, &sky, plan, se, t, alerte);
+            dragonnets(&mut toile, &c, &sky, plan, t);
+            drop(_z);
+            let _z = super::profil("cour:rat_rod");
+            if !derriere {
+                rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
             }
+            drop(_z);
+            let _z = super::profil("cour:rodeur");
+            rodeur::rodeur(&mut toile, &c, plan, t, &courses);
+            drop(_z);
             let _z = super::profil("cour:lucioles");
             lucioles(&mut toile, &c, &sky, se, t);
             drop(_z);
@@ -903,8 +903,9 @@ fn fond(px: &mut [u32], voile: &mut [u8], bois: &mut [u8], c: &Cadre, sky: &Ciel
     // ce qui suit se tient devant les cascades (user, 03-11 : « des cascades qui passent par-dessus le toit du puits ») :
     // ce que ça peint entre dans le masque `bois`
     let avant = t.px.to_vec();
-    // menhir runique ancien au bord du chemin dallé (ses runes s'éveillent d'une lueur pâle la nuit dans `meteo_et_menhir`)
-    if !gala && room >= 20.0 {
+    // menhir runique ancien au bord du chemin dallé (ses runes s'éveillent d'une lueur pâle la nuit dans `meteo_et_menhir`) ;
+    // chez Galadriel aussi : la cour est la même pour tous, seul l'intérieur change (user, 08-12)
+    if room >= 20.0 {
         let um = c.from + 15.2;
         let lit_m = |k: u32| sky.lit(hex(k), 0.0);
         // ombre au pied et mousse
@@ -2774,10 +2775,7 @@ fn chute(t: &mut Toile, c: &Cadre, sky: &Ciel, u: f32, v0: f32, v1: f32, large: 
 }
 
 /// Runes nocturnes du menhir et bonhomme de neige à chapeau de sorcier l'hiver.
-fn meteo_et_menhir(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, gala: bool, temps: f32) {
-    if gala {
-        return;
-    }
+fn meteo_et_menhir(t: &mut Toile, c: &Cadre, sky: &Ciel, se: Saison, temps: f32) {
     let room = c.to - c.from;
     let lit = |k: u32| sky.lit(hex(k), 0.0);
 
