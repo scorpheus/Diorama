@@ -20,6 +20,11 @@ use super::trace::{fois, hex, mix, mul, pack, palier, paliers, smooth, unpack, R
 /// La sortie du rat rod : son parcours, la voiture en couches, ses traces et ses particules (SORTIE_RAT_ROD_20261208.md).
 mod sortie;
 
+/// Le rôdeur noir et blanc à l'écharpe rouge, hommage à Frank Miller (user, 08-12-2026).
+mod rodeur;
+#[cfg(test)]
+pub use rodeur::tic as rodeur_tic;
+
 /// Le pixel d'art de la cour fine, en pixels d'écran : 2 × 2 (1 pixel d'art = 4 vrais pixels), sans tramage.
 pub const GRAIN: usize = 2;
 const PALIERS: u8 = 3;
@@ -445,6 +450,9 @@ impl Paysage {
                 if !derriere {
                     rat_rod(&mut toile, &c, &sky, plan, se, w, t, &courses, &self.bois, &self.pieds);
                 }
+                drop(_z);
+                let _z = super::profil("cour:rodeur");
+                rodeur::rodeur(&mut toile, &c, plan, t, &courses);
                 drop(_z);
             }
             let _z = super::profil("cour:lucioles");

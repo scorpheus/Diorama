@@ -513,6 +513,58 @@ HABITANTS = {
              (10, 11, ["s"]), (11, 9, ["f"]), (10, 13, ["e"])],
         ],
     },
+    # Léonidas, d'après 300 de Frank Miller (hommage, user, 08-12-2026) : casque corinthien de bronze à cimier
+    # rouge, yeux dans la fente en T, barbe noire, torse nu, cape rouge, bouclier rond au lambda, lance. Il
+    # n'est l'habitant d'aucun profil : Völund le tire au sort pour qu'il remplace un moment celui d'un onglet.
+    'leonidas': {
+        'description': "Léonidas, hommage à Frank Miller (300) : casque corinthien de bronze à cimier rouge, barbe noire, torse nu, cape rouge, bouclier au lambda, lance ; il s'entraîne à la lance, crie quand il parle",
+        'palette': {'B': '#c8923a', 'b': '#8a5a1e', 'G': '#f4d27a', 'C': '#c42a22', 'c': '#7a1414',
+                    'R': '#b8221c', 'r': '#6e1410', 'p': '#e0a070', 'q': '#a86a44', 'n': '#2a1a12',
+                    'l': '#6a4424', 'L': '#4a2c16', 'a': '#5a3a20', 'g': '#8a8e9a', 's': '#e8ecf2',
+                    'w': '#fff6e0'},
+        'debout': [
+            ".s.....kkkk.....",
+            "sgs...kCCCCk....",
+            ".g...kCCccCCk...",
+            ".l..kkBccccBkk..",
+            ".l.kBGGBBBBBBbk.",
+            ".l.kBwmmBBmmwbk.",
+            ".l.kBBBmBBmBBbk.",
+            ".lRkbBBBnnBBbbkR",
+            ".lRRkbBnqqnBbkRR",
+            ".lpRRkknnnnkkRRr",
+            ".ppkRkpqnnqpkkkk",
+            ".lkRkppqppqkBCBk",
+            ".lkRkpqqqqpkCBCk",
+            ".lkrkLaLLaLkCbCk",
+            ".l..kBbkkBbkbBbk",
+            ".l..kLLk.kLLkkk.",
+        ],
+        'yeux': [(5, 5), (12, 5)],
+        'ferme': 'm',
+        # le cri : la bouche grande ouverte dans la barbe
+        'bouche': (8, 8, ["MM", "MM"]),
+        # vaincu : plus d'éclat dans le casque, la lance brisée, son fer tombé à ses pieds
+        'triste': [(5, 5, ["m"]), (12, 5, ["m"]), (1, 0, ["."]), (0, 1, ["."]), (1, 1, ["."]), (2, 1, ["."]),
+                   (1, 2, ["."]), (1, 3, ["."]), (1, 4, ["L"]), (2, 15, ["gs"])],
+        # en attente : un fanion à la couleur du profil noué sous le fer de la lance, qui claque
+        'attente': [
+            [(2, 2, ["OOO", "Oo."]), (1, 0, ["w"])],
+            [(2, 2, ["OOo", "OO."])],
+        ],
+        # à l'ouvrage : il s'exerce à la lance, la tire vers le bas puis la pousse vers le ciel, le fer luit
+        'ouvrage': [
+            [],
+            [(1, 0, ["."]), (0, 1, ["."]), (1, 1, ["."]), (2, 1, ["."]), (1, 2, ["s"]), (0, 3, ["sgs"]), (1, 4, ["g"]),
+             (1, 10, ["lp"]), (1, 11, ["pp"])],
+            [(1, 0, ["w"]), (0, 2, ["w"]), (2, 2, ["w"])],
+        ],
+        # en chemin : un pas, puis l'autre, le pied levé sous le genou
+        'marche': [
+            {14: ".l..kLLkkBbkbBbk", 15: ".l.......kLLkkk."},
+            {14: ".l..kBbkkLLkbBbk", 15: ".l..kLLk....kkk."},
+        ],
+    },
 }
 
 
@@ -576,12 +628,25 @@ def habitant(nom, h):
     etats['repos'] = {'every': 4, 'images': images}
 
     images = []
-    for f in range(2):
+    # l'attente : le drapeau à la main, ou ce que l'habitant fait à la place (`attente`, ses images)
+    for objets in h.get('attente') or [drapeau(h['main'], f, h.get('lettre_bras')) for f in range(2)]:
         img = debout()
-        for x, y, m in drapeau(h['main'], f, h.get('lettre_bras')):
+        for x, y, m in objets:
+            if m == ["."]:
+                effacer(img, x, y)
             poser(img, x, y, m)
         images.append(img)
     etats['attente'] = {'every': 2, 'images': images}
+
+    # la marche (facultative) : chaque image remplace des lignes entières du dessin debout
+    if 'marche' in h:
+        images = []
+        for lignes in h['marche']:
+            img = debout()
+            for y, l in lignes.items():
+                img[y] = l
+            images.append(img)
+        etats['marche'] = {'every': 2, 'images': images}
 
     images = []
     for fumee in FUMEE:

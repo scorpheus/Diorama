@@ -491,6 +491,36 @@ mod film {
         std::fs::write(std::env::var("FILM").unwrap(), super::png(&out, w as u32, ((hv + 4) * ages.len() as i32) as u32)).unwrap();
     }
 
+    /// Le rôdeur (paysage/rodeur.rs), la cour seule, une image par instant de son passage, l'une sous l'autre :
+    /// FILM=<rodeur.png> E=<tics depuis son entrée, séparés par des virgules> TOUR=<0 : vers la droite, 1 : vers la
+    /// gauche> cargo test --release film_rodeur -- --ignored ; HEURE, MOIS, HAUT comme film_sortie
+    #[test]
+    #[ignore]
+    fn film_rodeur() {
+        let (cw, ch, cols) = (9i32, 19i32, 220i32);
+        let (w, h) = (cols * cw, 16 * ch);
+        let var = |n: &str, d: f64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let es: Vec<i64> = std::env::var("E").unwrap_or("20,21,22,23".into()).split(',').filter_map(|s| s.parse().ok()).collect();
+        let tour = var("TOUR", 0.0) as i64;
+        let haut = var("HAUT", 196.0) as i32;
+        let hv = h - haut;
+        let mut out = vec![0xFF16_1616u32; (w * (hv + 4) * es.len() as i32) as usize];
+        for (i, e) in es.iter().enumerate() {
+            let monde = Monde { clock: super::super::paysage::rodeur_tic(tour, *e), month: var("MOIS", 7.0) as i32, hour: var("HEURE", 12.5), ..Monde::default() };
+            let mut s = SceneForge::new();
+            s.recevoir(Etat { recadrage: Recadrage::Full, extra: cols - 72, lit: true, activite: Activite::Running, tick: 0, monde });
+            let mut px = vec![0u32; (w * h) as usize];
+            s.peindre(&mut Image { pixels: &mut px, w: w as u32, h: h as u32, cellule: (cw as u32, ch as u32) }, 0.15, true);
+            for y in 0..hv {
+                for x in 0..w {
+                    let p = px[((haut + y) * w + x) as usize];
+                    out[((i as i32 * (hv + 4) + y) * w + x) as usize] = if p >> 24 == 0 { 0xFF0C_0C0C } else { p };
+                }
+            }
+        }
+        std::fs::write(std::env::var("FILM").unwrap(), super::png(&out, w as u32, ((hv + 4) * es.len() as i32) as u32)).unwrap();
+    }
+
     /// La scène dit à Völund quand sa voiture roule, pour qu'il la peigne à 30 images par seconde : sur le processeur
     /// comme sur le GPU, pendant la sortie, et plus après.
     #[test]
