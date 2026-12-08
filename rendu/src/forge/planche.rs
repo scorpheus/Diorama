@@ -491,6 +491,26 @@ mod film {
         std::fs::write(std::env::var("FILM").unwrap(), super::png(&out, w as u32, ((hv + 4) * ages.len() as i32) as u32)).unwrap();
     }
 
+    /// La scène dit à Völund quand sa voiture roule, pour qu'il la peigne à 30 images par seconde : sur le processeur
+    /// comme sur le GPU, pendant la sortie, et plus après.
+    #[test]
+    fn la_scene_dit_quand_la_voiture_roule() {
+        let (cw, ch, cols) = (9i32, 19i32, 220i32);
+        let (w, h) = (cols * cw, 16 * ch);
+        for gpu in [false, true] {
+            for (age, roule) in [(10i64, true), (2000, false)] {
+                let rod = RatRod { sorties: vec![SortieRod { age, graine: 0 }], ..RatRod::default() };
+                let monde = Monde { clock: 20_000, rod: Some(rod), ..Monde::default() };
+                let mut s = SceneForge::new();
+                s.gpu = gpu;
+                s.recevoir(Etat { recadrage: Recadrage::Full, extra: cols - 72, lit: true, activite: Activite::Running, tick: 0, monde });
+                let mut px = vec![0u32; (w * h) as usize];
+                s.peindre(&mut Image { pixels: &mut px, w: w as u32, h: h as u32, cellule: (cw as u32, ch as u32) }, 0.15, true);
+                assert_eq!(s.voiture_roule(), roule, "gpu {gpu}, âge {age}");
+            }
+        }
+    }
+
     /// Le spectacle de la Route du Rhum au lancement d'une session, une image tous les AGES tics,
     /// l'une sous l'autre : SPECTACLE=start|finish FILM=<sortie.png> cargo test --release film_rhum -- --ignored
     /// HEURE : l'heure du jour (11 par défaut) ; COURSE=1 : le vrai départ déjà donné
