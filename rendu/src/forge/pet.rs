@@ -1,7 +1,7 @@
-//! Scorpheus d'après son pet de Codex (rendu/pet/scorpheus.webp : 8 × 11 cases de 192 × 208,
-//! une rangée par état, cf. pet.json), et ce que la forge lui demande en plus, dessiné au pixel
-//! dans son style (rendu/pet/forge.webp, mêmes cases) : peint au vrai pixel de l'écran par-dessus
-//! la forge, à la place du personnage en lettres, de la taille de celui-ci, et sous les mêmes lampes.
+//! Scorpheus en sprites peints, dessinés par Nano Banana 3 (10-12-2026) et mis au format du jeu par
+//! tools/pet/studio.py : rendu/pet/scorpheus.webp (neuf rangées, ses états) et rendu/pet/forge.webp (six rangées,
+//! les gestes de la forge, outils en main). Peint au vrai pixel de l'écran par-dessus la forge, à la place du
+//! personnage en lettres, de la taille de celui-ci, et sous les mêmes lampes. Galadriel, d'après son pet de Codex.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -9,24 +9,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::monde::{Accessoire, Activite, Monde, Perso};
 
 const PLANCHES: [&[u8]; 2] = [include_bytes!("../../pet/scorpheus.webp"), include_bytes!("../../pet/forge.webp")];
+/// Les accessoires de Scorpheus, chacun un calque par planche, pixel pour pixel sur elle (tools/pet/studio.py, d'après
+/// les calques de Nano Banana 3) ; un accessoire sans calque : le pet sans.
+const CALQUES: [(Accessoire, [&[u8]; 2]); 1] =
+    [(Accessoire::Lunettes, [include_bytes!("../../pet/lunettes_scorpheus.webp"), include_bytes!("../../pet/lunettes_forge.webp")])];
 /// Galadriel d'après son pet de Codex : neuf rangées pleines de huit cases, détourée sur du vert.
 const GALADRIEL: &[u8] = include_bytes!("../../pet/galadriel.webp");
-/// Les accessoires, chacun un calque posé sur les cases (tools/pet/chatgpt.py --tenue) : les
-/// rangées 0 à 8 de la première planche, puis les six de la seconde. Une image d'un pixel :
-/// pas encore dessiné, le pet sans.
-const CALQUES: [(Accessoire, &[u8]); 3] = [
-    (Accessoire::Lunettes, include_bytes!("../../pet/lunettes.webp")),
-    (Accessoire::Tablier, include_bytes!("../../pet/tablier.webp")),
-    (Accessoire::Bandeau, include_bytes!("../../pet/bandeau.webp")),
-];
-/// Les rangées de la première planche que le calque couvre.
-const RANGEES_PET: usize = 9;
-const CASE: (usize, usize) = (192, 208);
 const COLONNES: usize = 8;
-/// Le point de la case qui se pose au sol : sous ses pattes, au milieu.
-const PIED: (f32, f32) = (96.0, 203.0);
-/// Sa hauteur dans la case, de la crête aux pattes ; et dans la forge, en pixels de forge :
-/// celle du personnage en lettres.
+
+/// La découpe des planches d'un personnage : la taille d'une case, et le point de la case qui se pose au sol (sous
+/// ses pattes, sur la verticale du haut du corps).
+#[derive(Clone, Copy)]
+struct Format {
+    case: (usize, usize),
+    pied: (f32, f32),
+}
+
+/// Ce qu'écrit tools/pet/studio.py (CASE, PIED) : l'épée tendue de la trempe tient à gauche, le marteau à droite.
+const SCORPHEUS: Format = Format { case: (248, 216), pied: (136.0, 211.0) };
+/// Le format des pets de Codex.
+const CODEX: Format = Format { case: (192, 208), pied: (96.0, 203.0) };
+
+impl Perso {
+    const fn format(self) -> Format {
+        match self {
+            Perso::Scorpheus => SCORPHEUS,
+            Perso::Galadriel => CODEX,
+        }
+    }
+}
+
+/// Sa hauteur dans la case, de la crête aux pattes (studio.py, HAUTEUR ; et les pets de Codex) ; et dans la forge,
+/// en pixels de forge : celle du personnage en lettres.
 const HAUTEUR_CASE: f32 = 198.0;
 pub const HAUTEUR: f32 = 26.0;
 
@@ -54,9 +68,25 @@ pub enum Rangee {
     Balai,
     /// assis sur son tabouret, les yeux fermés ; la tête qui dodeline
     Sommeil,
+    /// assis sur son tabouret, les pattes sur les genoux (les sabliers, la forge sans charbon)
+    Assis,
+    /// assis, sa tasse de thé
+    The,
+    /// assis, son pain du midi
+    Pain,
+    /// en marche, le balai sur l'épaule, vers la droite ; vers la gauche, son miroir
+    BalaiDroite,
+    BalaiGauche,
+    /// la patte au menton
+    Reflexion,
+    Baillement,
+    /// il se gratte la tête
+    Gratte,
+    /// il boit à sa gourde
+    Gourde,
 }
 
-const RANGEES: [Rangee; 15] = [
+const RANGEES: [Rangee; 24] = [
     Rangee::Repos,
     Rangee::Droite,
     Rangee::Gauche,
@@ -72,17 +102,26 @@ const RANGEES: [Rangee; 15] = [
     Rangee::Envoi,
     Rangee::Balai,
     Rangee::Sommeil,
+    Rangee::Assis,
+    Rangee::The,
+    Rangee::Pain,
+    Rangee::BalaiDroite,
+    Rangee::BalaiGauche,
+    Rangee::Reflexion,
+    Rangee::Baillement,
+    Rangee::Gratte,
+    Rangee::Gourde,
 ];
 
 impl Rangee {
     /// Sa planche, sa rangée dans la planche, et combien d'images elle tient, chez `perso` ;
-    /// Galadriel n'a que les neuf rangées de son pet, de huit images chacune.
+    /// Galadriel n'a que les neuf premières rangées, celles de son pet, de huit images chacune.
     const fn ou_chez(self, perso: Perso) -> Option<(usize, usize, usize)> {
         match perso {
             Perso::Scorpheus => Some(self.ou()),
             Perso::Galadriel => {
                 let (p, r, _) = self.ou();
-                if p == 0 {
+                if p == 0 && r < 9 {
                     Some((0, r, 8))
                 } else {
                     None
@@ -109,6 +148,15 @@ impl Rangee {
             Rangee::Envoi => (1, 3, 7),
             Rangee::Balai => (1, 4, 5),
             Rangee::Sommeil => (1, 5, 2),
+            Rangee::Assis => (0, 9, 4),
+            Rangee::The => (0, 10, 4),
+            Rangee::Pain => (0, 11, 4),
+            Rangee::BalaiDroite => (0, 12, 8),
+            Rangee::BalaiGauche => (0, 13, 8),
+            Rangee::Reflexion => (0, 14, 6),
+            Rangee::Baillement => (0, 15, 4),
+            Rangee::Gratte => (0, 16, 4),
+            Rangee::Gourde => (0, 17, 4),
         }
     }
 }
@@ -127,14 +175,41 @@ pub fn decalage(a: Activite, w: &Monde) -> f32 {
     }
 }
 
+/// Les pixels de forge qu'il marche par image de sa marche (huit images, deux pas) : un pas dessiné couvre ~8 px de
+/// forge, le cycle ~16 (marche.png du 10-12, mesurée sur ses pieds au sol) ; à une image par pixel, ses pattes
+/// moulinaient deux fois trop vite.
+const PAS_MARCHE: i32 = 2;
+
 /// L'image du moment : sa rangée et sa case.
 pub fn moment(a: Activite, tick: i64, w: &Monde) -> (Rangee, usize) {
+    use super::poses::Droite as D;
     use Rangee::*;
     let boucle = |r: Rangee, tics: i64| (r, (tick.div_euclid(tics) as usize) % r.ou().2);
     if w.walking {
-        // un pas d'image par pixel marché : ses pattes suivent le sol
-        let r = if w.facing < 0 { Gauche } else { Droite };
-        return (r, (w.x * w.facing.signum()).rem_euclid(8) as usize);
+        // ses pattes suivent le sol : une image tous les PAS_MARCHE pixels marchés, le cycle de deux pas couvrant
+        // ce que ses foulées couvrent ; au balai, il balaie en allant vers la cour et le porte en revenant
+        let x = (w.x * w.facing.signum()).div_euclid(PAS_MARCHE);
+        let r = match (a == Activite::Sweep, w.facing < 0) {
+            (true, false) => return (Balai, [0, 1, 2, 3, 4, 3, 2, 1][x.rem_euclid(8) as usize]),
+            (true, true) => BalaiGauche,
+            (false, true) => Gauche,
+            (false, false) => Droite,
+        };
+        return (r, x.rem_euclid(8) as usize);
+    }
+    // les petits moments que la forge donne au personnage en lettres (poses.rs) : assis, la tasse, le pain, le
+    // menton, le bâillement, la tête grattée, la gourde
+    let p = super::poses::pose_of(a, tick, w);
+    let repos = matches!(a, Activite::Idle | Activite::Away);
+    match (p.seated, p.right) {
+        (true, D::Tea) if repos => return boucle(The, 3),
+        (true, D::Bread) if repos => return boucle(Pain, 3),
+        (true, _) if repos => return boucle(Assis, 4),
+        (_, D::Up) if repos && p.mouth == super::poses::Bouche::Open => return boucle(Baillement, 2),
+        (_, D::Scratch) if repos => return boucle(Gratte, 3),
+        (_, D::Chin) => return boucle(Reflexion, 3),
+        (_, D::Drink) => return boucle(Gourde, 3),
+        _ => {}
     }
     match a {
         // le coup suit la pose de la forge (poses.rs, running) : levé, abattu, la frappe au
@@ -148,10 +223,11 @@ pub fn moment(a: Activite, tick: i64, w: &Monde) -> (Rangee, usize) {
         Activite::Ship if tick < 10 => (Envoi, [0, 1, 2, 3, 4, 4, 5, 5, 6, 6][tick.max(0) as usize]),
         // ses pattes suivent le manche, poussé puis ramené (poses.rs, sweep)
         Activite::Sweep => (Balai, [0, 1, 2, 3, 4, 3, 2, 1][tick.rem_euclid(8) as usize]),
-        Activite::Thinking => (Relecture, [1, 1, 2, 2, 3, 3][(tick.div_euclid(3) % 6) as usize]),
+        Activite::Thinking => boucle(Reflexion, 3),
         Activite::Review => boucle(Relecture, 3),
         Activite::Waiting => boucle(Attente, 3),
-        Activite::Failed => (Echec, [0, 1, 2, 2, 7, 6][(tick.div_euclid(3) % 6) as usize]),
+        // il s'affaisse, s'assoit, soupire et se relève : la rangée entière, en boucle
+        Activite::Failed => boucle(Echec, 3),
         Activite::Jumping => boucle(Saut, 2),
         Activite::Waving | Activite::Ship => boucle(Salut, 2),
         // il somnole sur son tabouret, la tête tombe douze tics sur vingt-quatre (poses.rs, sleep) ;
@@ -252,15 +328,17 @@ pub fn sans_attendre(oui: bool) {
     SANS_ATTENDRE.store(oui, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Galadriel n'a ni cape de session ni accessoire : une seule tenue.
+/// Galadriel n'a ni cape de session ni accessoire : une seule tenue. Un accessoire sans calque ne fait pas de tenue
+/// à part.
 fn tenue(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> (Tenue, u8, Accessoire) {
-    let (cape, acc) = if perso == Perso::Galadriel { (b'O', Accessoire::Aucun) } else { (cape, acc) };
+    let a_un_calque = CALQUES.iter().any(|(a, _)| *a == acc);
+    let (cape, acc) = if perso == Perso::Galadriel { (b'O', Accessoire::Aucun) } else if a_un_calque { (cape, acc) } else { (cape, Accessoire::Aucun) };
     ((perso as u8, ch, cape, acc as u8), cape, acc)
 }
 
-/// Les cases, à la hauteur de cellule `ch`, à la cape `cape` (sa lettre claire, 'O' : la verte du pet), avec
-/// l'accessoire `acc` : faites une fois pour toutes les bandes de cette taille et de cette tenue, la planche décodée
-/// seulement le temps de les faire. La première fois, on attend qu'elles soient faites.
+/// Les cases, à la hauteur de cellule `ch`, à la cape `cape` (sa lettre claire, 'O' : la verte du pet) : faites une
+/// fois pour toutes les bandes de cette taille et de cette tenue, la planche décodée seulement le temps de les faire.
+/// La première fois, on attend qu'elles soient faites.
 pub fn cases(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Arc<Cases>> {
     let (cle, cape, acc) = tenue(perso, ch, cape, acc);
     if let Some(c) = faites().lock().ok()?.get(&cle) {
@@ -322,38 +400,34 @@ fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync)
     })
 }
 
-/// Fait les cases d'une tenue (Völund, 01-12 : ~0,4 s d'un seul fil), au pixel près comme avant : les planches se
-/// décodent et se réparent chacune sur son fil, la cape se teint par tranches, et les cases (chacune ne lit que son
-/// rectangle) se découpent sur tous les cœurs.
+/// Fait les cases d'une tenue (Völund, 01-12 : ~0,4 s d'un seul fil) : les planches se décodent chacune sur son fil,
+/// la cape se teint par tranches, et les cases (chacune ne lit que son rectangle) se découpent sur tous les cœurs.
 fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
     let echelle = HAUTEUR * ch as f32 / 2.0 / HAUTEUR_CASE;
+    let format = perso.format();
     let (planches, ou): (Vec<(usize, Vec<[f32; 4]>)>, Vec<(Rangee, usize, usize, usize)>) = if perso == Perso::Galadriel {
         let (w, mut rgba) = decoder(GALADRIEL)?;
-        reparer(w, &mut rgba, Fond::Vert);
+        reparer(w, &mut rgba);
         let ou = RANGEES.iter().filter_map(|&rangee| rangee.ou_chez(perso).map(|(_, r, n)| (rangee, r, n))).flat_map(|(rangee, r, n)| (0..n.min(COLONNES)).map(move |i| (rangee, 0, r, i))).collect();
         (vec![(w, rgba)], ou)
     } else {
-        // les deux planches et le calque de l'accessoire, chacun sur son fil
-        let calque = CALQUES.iter().find(|(a, _)| *a == acc).map(|(_, c)| *c);
-        let mut travaux: Vec<(&[u8], bool)> = PLANCHES.iter().map(|p| (*p, true)).collect();
-        travaux.extend(calque.map(|c| (c, false)));
-        let mut faits = sur_les_coeurs(travaux, |(octets, planche)| {
-            let mut d = decoder(octets)?;
-            if planche {
-                reparer(d.0, &mut d.1, Fond::Magenta);
-            }
-            Some(d)
-        });
-        // un calque qui ne se décode pas : pas d'accessoire, comme avant
-        let calque = if calque.is_some() { faits.pop().flatten() } else { None };
-        let mut planches = faits.into_iter().collect::<Option<Vec<_>>>()?;
-        // l'accessoire avant la cape : le bandeau, de son vert, en prend la teinte
-        if let Some(calque) = calque {
-            habiller(&mut planches, &calque);
-        }
+        // nettes d'origine (studio.py : chaque pixel plein ou vide, sans fond) : rien à réparer
+        let mut planches = sur_les_coeurs(PLANCHES.to_vec(), decoder).into_iter().collect::<Option<Vec<_>>>()?;
         for (_, rgba) in &mut planches {
             let tranche = rgba.len().div_ceil(16).max(1);
             sur_les_coeurs(rgba.chunks_mut(tranche).collect(), |t| teindre(t, cape));
+        }
+        // l'accessoire par-dessus, après la cape : ses couleurs ne se teignent pas
+        if let Some((_, calques)) = CALQUES.iter().find(|(a, _)| *a == acc) {
+            for ((w, rgba), (wc, calque)) in planches.iter_mut().zip(sur_les_coeurs(calques.to_vec(), decoder).into_iter().collect::<Option<Vec<_>>>()?) {
+                if wc == *w && calque.len() == rgba.len() {
+                    for (p, c) in rgba.iter_mut().zip(calque) {
+                        if c[3] > 0.0 {
+                            *p = c;
+                        }
+                    }
+                }
+            }
         }
         let ou = RANGEES.iter().flat_map(|&rangee| {
             let (p, r, n) = rangee.ou();
@@ -364,39 +438,9 @@ fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
     let planches = &planches;
     let toutes = sur_les_coeurs(ou, |(rangee, p, r, i)| {
         let (w, rgba) = &planches[p];
-        ((rangee, i), case(rgba, *w, i * CASE.0, r * CASE.1, echelle, perso))
+        ((rangee, i), case(rgba, *w, i * format.case.0, r * format.case.1, echelle, perso, format))
     });
     Some(Cases(toutes.into_iter().collect()))
-}
-
-/// Le calque d'un accessoire posé sur les planches, par-dessus (en prémultiplié) ; un calque
-/// d'une autre taille que (8 cases, 9 + 6 rangées) n'est pas encore dessiné.
-fn habiller(planches: &mut [(usize, Vec<[f32; 4]>)], (w, calque): &(usize, Vec<[f32; 4]>)) {
-    let largeur = COLONNES * CASE.0;
-    if *w != largeur || calque.len() != largeur * CASE.1 * (RANGEES_PET + 6) {
-        return;
-    }
-    for (k, (pw, rgba)) in planches.iter_mut().enumerate() {
-        if *pw != largeur {
-            continue;
-        }
-        // ses rangées dans le calque : les neuf de la première planche, puis la seconde
-        let (debut, n) = if k == 0 { (0, RANGEES_PET) } else { (RANGEES_PET, 6) };
-        let n = (n * CASE.1).min(rgba.len() / largeur);
-        for y in 0..n {
-            for x in 0..largeur {
-                let c = calque[(debut * CASE.1 + y) * largeur + x];
-                if c[3] <= 0.0 {
-                    continue;
-                }
-                let d = &mut rgba[y * largeur + x];
-                let inv = 1.0 - c[3] / 255.0;
-                for i in 0..4 {
-                    d[i] = c[i] + d[i] * inv;
-                }
-            }
-        }
-    }
 }
 
 /// La couleur claire de la cape forêt (accessoires::PALETTE, 'O') : celle du pet, à peu près.
@@ -477,13 +521,6 @@ fn decoder(planche: &[u8]) -> Option<(usize, Vec<[f32; 4]>)> {
     (rgba.len() == (w * h) as usize).then_some((w as usize, rgba))
 }
 
-/// Le fond sur lequel un pet a été détouré.
-#[derive(Clone, Copy, PartialEq)]
-enum Fond {
-    Magenta,
-    Vert,
-}
-
 /// La somme des couleurs de pixels pleins, et leur moyenne opaque.
 fn moyenne(rgba: &[[f32; 4]], pixels: &[usize]) -> [f32; 4] {
     let n = pixels.len().max(1) as f32;
@@ -491,16 +528,14 @@ fn moyenne(rgba: &[[f32; 4]], pixels: &[usize]) -> [f32; 4] {
     [s[0] / n, s[1] / n, s[2] / n, 255.0]
 }
 
-/// Ce que le détourage a laissé sur une planche. Le fond mêlé aux couleurs en est ôté : le
-/// magenta (plus de rouge et de bleu que de vert, ce que ni la fourrure, ni la cape, ni la crête
-/// n'ont), ou le vert (plus de vert que de rouge et de bleu : ni la robe ni les runes cyan de
-/// Galadriel). Le bord devient net, plein ou vide : ni voile ni liseré à demi transparent. Les
+/// Ce que le détourage a laissé sur la planche de Galadriel. Le vert du fond mêlé aux couleurs en
+/// est ôté (plus de vert que de rouge et de bleu : ni la robe ni les runes cyan n'en ont). Le bord devient net, plein ou vide : ni voile ni liseré à demi transparent. Les
 /// points perdus autour s'en vont, les piqûres du bord se comblent, les éclats sombres d'un bord
 /// clair prennent la couleur de leurs voisins, et un bord clair que le détourage a mis à nu
 /// reprend un trait sombre de sa teinte. Ce qu'il a pris pour du fond au-dedans (l'intérieur des
 /// oreilles, des traînées dans la fourrure), un trou que le fond du dehors n'atteint pas, est
 /// rempli des couleurs autour, du bord vers le centre.
-fn reparer(w: usize, rgba: &mut [[f32; 4]], fond: Fond) {
+fn reparer(w: usize, rgba: &mut [[f32; 4]]) {
     let h = rgba.len() / w;
     let vide = |p: &[f32; 4]| p[3] <= 40.0;
     let voisins = |i: usize| {
@@ -524,20 +559,9 @@ fn reparer(w: usize, rgba: &mut [[f32; 4]], fond: Fond) {
         for t in rgba.chunks_mut(tranche) {
             s.spawn(move || {
                 for p in t {
-                    match fond {
-                        Fond::Magenta => {
-                            let m = p[0].min(p[2]) - p[1];
-                            if m > 0.0 {
-                                p[0] -= m;
-                                p[2] -= m;
-                            }
-                        }
-                        Fond::Vert => {
-                            let m = p[1] - p[0].max(p[2]);
-                            if m > 0.0 {
-                                p[1] -= m;
-                            }
-                        }
+                    let m = p[1] - p[0].max(p[2]);
+                    if m > 0.0 {
+                        p[1] -= m;
                     }
                     // plein ou vide
                     if p[3] < 128.0 {
@@ -687,13 +711,15 @@ fn poids(n: usize, sortie: usize, echelle: f32) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso) -> Case {
-    let (sw, sh) = ((CASE.0 as f32 * echelle).round() as usize, (CASE.1 as f32 * echelle).round() as usize);
-    let (px_, py_) = (poids(CASE.0, sw, echelle), poids(CASE.1, sh, echelle));
+#[allow(clippy::too_many_arguments)]
+fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso, format: Format) -> Case {
+    let (cw, chh) = format.case;
+    let (sw, sh) = ((cw as f32 * echelle).round() as usize, (chh as f32 * echelle).round() as usize);
+    let (px_, py_) = (poids(cw, sw, echelle), poids(chh, sh, echelle));
     // en largeur d'abord, puis en hauteur
-    let mut large = vec![[0f32; 4]; sw * CASE.1];
-    for y in 0..CASE.1 {
-        let ligne = &rgba[(y0 + y) * largeur + x0..(y0 + y) * largeur + x0 + CASE.0];
+    let mut large = vec![[0f32; 4]; sw * chh];
+    for y in 0..chh {
+        let ligne = &rgba[(y0 + y) * largeur + x0..(y0 + y) * largeur + x0 + cw];
         for (o, (a, p)) in px_.iter().enumerate() {
             let mut s = [0f32; 4];
             for (k, w) in p.iter().enumerate() {
@@ -750,8 +776,8 @@ fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, p
         }
     }
     Case {
-        dx: gx as i32 - (PIED.0 * echelle).round() as i32,
-        dy: gy as i32 - (PIED.1 * echelle).round() as i32,
+        dx: gx as i32 - (format.pied.0 * echelle).round() as i32,
+        dy: gy as i32 - (format.pied.1 * echelle).round() as i32,
         w,
         h,
         px,
@@ -937,27 +963,48 @@ mod tests {
         // 26 pixels de forge de 9,5 px : ~247 px de haut, posés au sol
         assert!((235..=260).contains(&repos.h), "hauteur {}", repos.h);
         assert!(repos.dy + repos.h as i32 <= 2 && repos.dy + repos.h as i32 >= -4, "pieds à {}", repos.dy + repos.h as i32);
-        for (r, n) in [(Rangee::Travail, 6), (Rangee::Droite, 8), (Rangee::Echec, 8), (Rangee::Frappe, 4), (Rangee::Envoi, 7)] {
-            for i in 0..n {
+        for &r in &RANGEES {
+            for i in 0..r.ou().2 {
                 assert!(c.case(r, i).is_some_and(|k| k.w > 0), "{r:?} {i}");
             }
         }
+        // la marche à gauche est le miroir de la droite (studio.py), au pixel d'arrondi près du centrage
+        let (d, g) = (c.case(Rangee::Droite, 3).unwrap(), c.case(Rangee::Gauche, 3).unwrap());
+        assert!(d.w.abs_diff(g.w) <= 1 && d.h == g.h, "{:?} {:?}", (d.w, d.h), (g.w, g.h));
     }
 
-    /// Ce que coûtent les cases d'une tenue, étape par étape, et leur empreinte au pixel près (Völund, 01-12 : la
-    /// première bande d'un processus figeait l'appli ~0,5 s, faite sur le fil des fenêtres).
+    /// Les planches de Scorpheus ont la taille que studio.py écrit, chaque pixel plein ou vide, sans reste du fond.
+    #[test]
+    fn les_planches_ont_le_format_de_studio() {
+        for (planche, rangees) in PLANCHES.iter().zip([18, 6]) {
+            let (w, rgba) = decoder(planche).unwrap();
+            assert_eq!((w, rgba.len() / w), (COLONNES * SCORPHEUS.case.0, rangees * SCORPHEUS.case.1));
+            assert!(rgba.iter().all(|p| p[3] == 0.0 || p[3] == 255.0), "alpha à demi");
+            let rose = rgba.iter().filter(|p| p[3] > 0.0 && p[0].min(p[2]) - p[1] > 40.0).count();
+            assert_eq!(rose, 0, "pixels rosés");
+        }
+    }
+
+    /// Les lunettes : sur chaque image de chaque rangée, ses pixels changent (studio.py n'écrit le calque que complet).
+    #[test]
+    fn les_lunettes_se_posent_sur_chaque_image() {
+        let (nu, lu) = (cases(Perso::Scorpheus, 19, b'O', Accessoire::Aucun).unwrap(), cases(Perso::Scorpheus, 19, b'O', Accessoire::Lunettes).unwrap());
+        for &r in &RANGEES {
+            for i in 0..r.ou().2 {
+                let (a, b) = (nu.case(r, i).unwrap(), lu.case(r, i).unwrap());
+                assert!(a.px != b.px, "{r:?} {i} sans lunettes");
+            }
+        }
+        // un accessoire sans calque : la même tenue que sans
+        assert!(Arc::ptr_eq(&nu, &cases(Perso::Scorpheus, 19, b'O', Accessoire::Bandeau).unwrap()));
+    }
+
+    /// Ce que coûtent les cases d'une tenue, et leur empreinte au pixel près (Völund, 01-12 : la première bande d'un
+    /// processus figeait l'appli ~0,5 s, faite sur le fil des fenêtres).
     /// `cargo test --release banc_cases -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn banc_cases() {
-        let t = std::time::Instant::now();
-        let mut planches = PLANCHES.iter().map(|p| decoder(p)).collect::<Option<Vec<_>>>().unwrap();
-        let decode = t.elapsed();
-        let t = std::time::Instant::now();
-        for (w, rgba) in &mut planches {
-            reparer(*w, rgba, Fond::Magenta);
-        }
-        let repare = t.elapsed();
         let t = std::time::Instant::now();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for (n, (perso, cape, acc)) in [(Perso::Scorpheus, b'O', Accessoire::Aucun), (Perso::Scorpheus, b'v', Accessoire::Lunettes), (Perso::Galadriel, b'O', Accessoire::Aucun)].into_iter().enumerate() {
@@ -973,65 +1020,6 @@ mod tests {
             }
             println!("cases {n} ({perso:?}) : {:.1} ms", d.elapsed().as_secs_f64() * 1000.0);
         }
-        println!("décoder {:.1} ms, réparer {:.1} ms, trois tenues {:.1} ms, empreinte {h:016x}", decode.as_secs_f64() * 1000.0, repare.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
-    }
-
-    /// Le fond magenta ne se voit plus : ni trou au-dedans du personnage, ni liseré rose autour.
-    #[test]
-    fn le_fond_ne_reste_ni_dedans_ni_autour() {
-        for planche in PLANCHES {
-            let (w, mut rgba) = decoder(planche).unwrap();
-            reparer(w, &mut rgba, Fond::Magenta);
-            let rose = rgba.iter().filter(|p| p[3] > 0.0 && p[0].min(p[2]) - p[1] > 40.0 * p[3] / 255.0).count();
-            assert_eq!(rose, 0, "pixels rosés");
-            // le vide que le fond du dehors n'atteint pas
-            let h = rgba.len() / w;
-            let mut dehors = vec![false; rgba.len()];
-            let mut pile: Vec<usize> = (0..w).chain((0..h).map(|y| y * w)).collect();
-            while let Some(i) = pile.pop() {
-                if dehors[i] || rgba[i][3] > 40.0 {
-                    continue;
-                }
-                dehors[i] = true;
-                let (x, y) = (i % w, i / w);
-                if x > 0 { pile.push(i - 1) }
-                if x + 1 < w { pile.push(i + 1) }
-                if y > 0 { pile.push(i - w) }
-                if y + 1 < h { pile.push(i + w) }
-            }
-            let trous = (0..rgba.len()).filter(|&i| !dehors[i] && rgba[i][3] <= 40.0).count();
-            assert_eq!(trous, 0, "pixels de trou");
-        }
-    }
-
-    /// La planche réparée, en RGBA brut non prémultiplié, pour la regarder : PLANCHE_SORTIE=<fichier>.
-    #[test]
-    #[ignore]
-    fn ecrire_la_planche_reparee() {
-        let sortie = std::env::var("PLANCHE_SORTIE").unwrap();
-        for (k, planche) in PLANCHES.iter().enumerate() {
-            let (w, mut rgba) = decoder(planche).unwrap();
-            reparer(w, &mut rgba, Fond::Magenta);
-            let brut: Vec<u8> = rgba
-                .iter()
-                .flat_map(|p| {
-                    let a = p[3].max(1e-3) / 255.0;
-                    [(p[0] / a) as u8, (p[1] / a) as u8, (p[2] / a) as u8, p[3] as u8]
-                })
-                .collect();
-            std::fs::write(format!("{sortie}.{k}.{w}.rgba"), brut).unwrap();
-        }
-    }
-
-    #[test]
-    fn un_accessoire_dessine_se_pose_sur_le_pet() {
-        let nu = cases(Perso::Scorpheus, 19, b'O', Accessoire::Aucun).unwrap();
-        for (acc, calque) in CALQUES {
-            let dessine = decoder(calque).is_some_and(|(w, px)| w == COLONNES * CASE.0 && px.iter().any(|p| p[3] > 0.0));
-            let habille = cases(Perso::Scorpheus, 19, b'O', acc).unwrap();
-            let pareil = |r: Rangee, i: usize| nu.case(r, i).map(|c| &c.px) == habille.case(r, i).map(|c| &c.px);
-            let change = RANGEES.iter().flat_map(|&r| (0..r.ou().2).map(move |i| (r, i))).filter(|&(r, i)| !pareil(r, i)).count();
-            assert_eq!(change > 0, dessine, "{acc:?} : {change} cases changées");
-        }
+        println!("trois tenues {:.1} ms, empreinte {h:016x}", t.elapsed().as_secs_f64() * 1000.0);
     }
 }

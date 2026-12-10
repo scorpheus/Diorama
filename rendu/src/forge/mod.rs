@@ -32,7 +32,7 @@ pub mod trace;
 
 
 use atelier::{compose, Contexte, C, GROW, IMPACT, ROWS, SH, SW, YARD};
-use monde::{Accessoire, Activite, Monde, Perso, Recadrage};
+use monde::{Activite, Monde, Perso, Recadrage};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Faites sur le GPU, les couches gardent aussi l'image aplatie du processeur, pour la comparer à la relecture du GPU
@@ -369,7 +369,7 @@ impl Forge {
                 // elle flotte : un pixel d'écran de haut en bas, lentement
                 let (rangee, image) = pet::moment_galadriel(a, t, w);
                 let houle = 0.5 + 0.5 * (w.clock as f32 * 0.35).sin();
-                return pet::Acteur { rangee, image, x: (x + 8) as f32, y: SH as f32 - 0.7 - 0.45 * houle, eclairage: None, cape: b'O', accessoire: Accessoire::Aucun, perso: Perso::Galadriel };
+                return pet::Acteur { rangee, image, x: (x + 8) as f32, y: SH as f32 - 0.7 - 0.45 * houle, eclairage: None, cape: b'O', accessoire: monde::Accessoire::Aucun, perso: Perso::Galadriel };
             }
             let (rangee, image) = pet::moment(a, t, w);
             pet::Acteur { rangee, image, x: (x + 8) as f32 + pet::decalage(a, w), y: SH as f32, eclairage: None, cape: w.cape[1].0, accessoire: w.accessory, perso: Perso::Scorpheus }
@@ -917,7 +917,7 @@ impl crate::scene::Scene for SceneForge {
         let tick = etat.tick + e;
         let gala = monde.galadriel();
         // les cases du pet, faites une fois par hauteur de cellule et par cape
-        let pet = pet::cases(if gala { Perso::Galadriel } else { Perso::Scorpheus }, image.cellule.1, b'O', Accessoire::Aucun).is_some();
+        let pet = pet::cases(if gala { Perso::Galadriel } else { Perso::Scorpheus }, image.cellule.1, b'O', monde::Accessoire::Aucun).is_some();
         // chez Galadriel, le chat, la messagère et les aides se peignent dans son belvédère : la
         // scène en lettres ne les dessine pas
         let cellulaire = if gala && pet {
@@ -1750,7 +1750,7 @@ mod tests {
                         walking: true,
                         facing: -1,
                         cape: [monde::Lettre(b'N'), monde::Lettre(b'L')],
-                        accessory: Accessoire::Aucun,
+                        accessory: monde::Accessoire::Aucun,
                         tick: t,
                         waving: false,
                         perso: None,

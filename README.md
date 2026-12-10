@@ -24,7 +24,7 @@ les sessions (le « cerveau ») vit dans Völund (`src/cerveau/`). L'ancien mod 
 | `rendu/src/main.rs`, `vitrine.rs` | les outils pour regarder la forge sans Völund |
 | `habitants/` | les habitants des onglets de Völund, un JSON chacun (contrat : `habitants/LISEZMOI.md`) |
 | `tools/habitants/` | dessiner, vérifier et ranger les habitants |
-| `tools/pet/` | refaire les planches du personnage (`tools/pet/CHATGPT.md`) |
+| `tools/pet/` | refaire les planches du personnage : `python tools/pet/studio.py <dossier>` (Nano Banana 3, cf. son en-tête) |
 | `tools/route-du-rhum*.mts` | la Route du Rhum : désigner la séance, relever le pointage |
 
 ## Regarder la forge

@@ -1410,7 +1410,8 @@ pub fn compose(ctx: &mut Contexte, cour: &mut Cour, p: &Pose, world: &Monde, tic
         }
         let x = C.0 + world.x;
         let y = C.1 + p.dy + if p.seated { 2 } else { 0 };
-        if p.stool && !ctx.interieur_fin {
+        // le tabouret : le pet l'a sous lui (sa rangée de sommeil)
+        if p.stool && !ctx.pet {
             g.stamp(x + 1, C.1 + 23, &["RRRRRRRRRRRRRR", ".R..........R.", ".R..........R."]);
         }
         let hy = y + p.head_dy;
@@ -1585,19 +1586,25 @@ pub fn compose(ctx: &mut Contexte, cour: &mut Cour, p: &Pose, world: &Monde, tic
                     g.stamp(IMPACT.0 - 1, IMPACT.1, &[".r.AA", "rr.aa"]); // le marteau posé sur l'enclume
                 }
             }
+            // la lame, le sceau et le balai : le pet les tient dans ses rangées (forge.webp), la forge les dessine pour
+            // le personnage en lettres
             Gauche::Blade => {
                 ctx.arm(&mut g, ls.0, ls.1, x - 2, y + 11);
-                blade(&mut g, x - 2, y + 10, -1, p.blade.unwrap_or(Lame::Hot), tick);
+                if !ctx.pet {
+                    blade(&mut g, x - 2, y + 10, -1, p.blade.unwrap_or(Lame::Hot), tick);
+                }
             }
             Gauche::Dip => {
                 ctx.arm(&mut g, ls.0, ls.1, BUCKET_AT.0 + 4, BUCKET_AT.1 - 6);
-                blade(&mut g, BUCKET_AT.0 + 4, BUCKET_AT.1 - 6, 1, p.blade.unwrap_or(Lame::Hot), tick);
+                if !ctx.pet {
+                    blade(&mut g, BUCKET_AT.0 + 4, BUCKET_AT.1 - 6, 1, p.blade.unwrap_or(Lame::Hot), tick);
+                }
             }
             Gauche::Stow => {
                 // la lame du jour, à plat dans sa patte, descendue dans la caisse
                 let by = CRATE_AT.1 - p.stow.unwrap_or(0);
                 ctx.arm(&mut g, ls.0, ls.1, CRATE_AT.0 + 9, by);
-                if by < CRATE_AT.1 {
+                if by < CRATE_AT.1 && !ctx.pet {
                     g.stamp(CRATE_AT.0 + 2, by, &["wAAAAyr"]);
                 }
             }
@@ -1605,7 +1612,9 @@ pub fn compose(ctx: &mut Contexte, cour: &mut Cour, p: &Pose, world: &Monde, tic
             Gauche::StampUp | Gauche::StampDown => {
                 // le sceau : un manche de bois, un pied d'or
                 let fy = if left == Gauche::StampUp { SEAL.1 - 6 } else { SEAL.1 - 1 };
-                g.stamp(SEAL.0, fy - 3, &[".R.", ".r.", ".r.", "yyy"]);
+                if !ctx.pet {
+                    g.stamp(SEAL.0, fy - 3, &[".R.", ".r.", ".r.", "yyy"]);
+                }
                 ctx.arm(&mut g, ls.0, ls.1, SEAL.0 + 2, fy - 3);
             }
             Gauche::Broom => {} // dessiné avec le bras droit : les deux pattes sur un manche
@@ -1644,9 +1653,6 @@ pub fn compose(ctx: &mut Contexte, cour: &mut Cour, p: &Pose, world: &Monde, tic
         if p.scroll {
             g.stamp(x + 4, y + 16, &SCROLL);
         }
-        }
-        if ctx.pet && right == Droite::Broom {
-            ctx.draw_broom(&mut g, &p, x, y, ls, rs, walking && world.facing < 0); // ses pattes : le pet
         }
         if p.thought {
             g.put(x + 15, hy + 3, b'w');

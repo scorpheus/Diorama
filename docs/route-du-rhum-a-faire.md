@@ -169,8 +169,8 @@ Faites :
 
 Faits aussi, le 25 octobre : la carte toujours affichée (la flotte à l'estime sans pointage), une
 rose des vents, une punaise, et un voile de nuit sur le papier.
-5. **Le ciré jaune** : un accessoire du personnage pour la semaine (un calque du pet, comme les
-   autres accessoires : `tools/pet/chatgpt.py --tenue`, voir `tools/pet/CHATGPT.md`).
+5. **Le ciré jaune** : un accessoire du personnage pour la semaine (à redessiner avec les
+   autres accessoires sur les planches de Nano Banana 3, `tools/pet/studio.py`).
 6. **Le vrai vent** : la vitesse et la direction du vent sur la flotte (si la source les donne) pour
    la houle, l'angle des voiles, les grains.
 Pas d'hélicoptère.

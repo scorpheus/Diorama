@@ -5,7 +5,7 @@
 //! - `F2` : fenêtre gothique en ogive à vitrail au plomb, volets de chêne ferré, citrouille d'Halloween ;
 //! - `F3` : grand four nain de Khazad-dûm, linteau à quatre runes de feu, bûches, flammes, soufflet clouté ;
 //! - `F4` : enclume runique ciselée sur billot de chêne cerclé de fer, lingot, baquet de trempe, débris,
-//!          tabouret, trésor d'or et gemmes, et le canard en plastique jaune en pixel art `2×2` ;
+//!          trésor d'or et gemmes, et le canard en plastique jaune en pixel art `2×2` ;
 //! - `F5` : coffre runique de chêne et d'acier sur l'enclume, scellé à la cire rouge et or ;
 //! - `F6` & `E4` : astrolabe mural de laiton suivant l'heure du monde, sabliers de tâches et sablier au repos ;
 //! - `F7` : arche gothique de la porte vers la cour, lanterne de fer forgé, cloche de bronze oscillante ;
@@ -18,7 +18,7 @@
 use std::f32::consts::TAU;
 
 use super::accessoires::PALETTE;
-use super::atelier::{ANVIL_AT, BANNER, BELL_AT, BUCKET_AT, C, COIN_STEPS, CRATE_AT, DUCK_AT, HOURGLASS_X, LANTERN, MOUTH, RACK, RACK_SLOTS, ROWS, SCRAPS, WINDOW, YARD};
+use super::atelier::{ANVIL_AT, BANNER, BELL_AT, BUCKET_AT, COIN_STEPS, CRATE_AT, DUCK_AT, HOURGLASS_X, LANTERN, MOUTH, RACK, RACK_SLOTS, ROWS, SCRAPS, WINDOW, YARD};
 use super::lumiere::{GrilleLumiere, CHANDELLES_FORGE};
 use super::monde::{Activite, Arme, Banniere, Fete, Monde, Perso, Saison, Temps};
 use super::pet::{self, Acteur};
@@ -2506,19 +2506,6 @@ fn peindre_enclume_et_accessoires(c: &mut Canevas, w: &Monde, p: &Pose, tick: i6
                 }
             }
         }
-    }
-
-    // 7. Tabouret d'atelier en chêne tourné (`p.stool`)
-    if p.stool && !w.absent {
-        let su0 = (C.0 + w.x + 2) as f32;
-        let su1 = (C.0 + w.x + 14) as f32;
-        let (sx0, sx1) = (c.ax(su0), c.ax(su1));
-        let sy0 = c.ay((C.1 + 23) as f32);
-        let sy1 = c.ay(31.6);
-        c.boite(sx0, sy0, sx1, sy0 + 2, rgb(0x845230), CONTOUR, Mode::Sol);
-        c.rect(sx0 + 2, sy0 + 2, sx0 + 4, sy1, rgb(0x683e22), Mode::Sol);
-        c.rect(sx1 - 4, sy0 + 2, sx1 - 2, sy1, rgb(0x683e22), Mode::Sol);
-        c.rect(sx0 + 3, (sy0 + sy1) / 2, sx1 - 3, (sy0 + sy1) / 2 + 1, rgb(0x58341c), Mode::Sol);
     }
 
     // 8. Copeaux de fer et escarbilles refroidies au sol (`w.ctx > 50`, balayés pendant `Sweep`)
