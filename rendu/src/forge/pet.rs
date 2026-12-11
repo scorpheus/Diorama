@@ -21,12 +21,12 @@ const COLONNES: usize = 8;
 /// La découpe des planches (tools/pet/studio.py, CASE et PIED) : la taille d'une case, et le point de la case qui se
 /// pose au sol, sous ses pattes, sur la verticale du haut du corps. L'épée tendue de la trempe tient à gauche, le
 /// marteau à droite.
-const CASE: (usize, usize) = (248, 216);
-const PIED: (f32, f32) = (136.0, 211.0);
+const CASE: (usize, usize) = (504, 440);
+const PIED: (f32, f32) = (276.0, 430.0);
 
 /// Sa hauteur dans la case, de la crête aux pattes (studio.py, HAUTEUR) ; et dans la forge,
 /// en pixels de forge : celle du personnage en lettres.
-const HAUTEUR_CASE: f32 = 198.0;
+const HAUTEUR_CASE: f32 = 396.0;
 pub const HAUTEUR: f32 = 26.0;
 
 /// Les rangées des planches.
@@ -401,7 +401,7 @@ fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync)
 /// la cape se teint par tranches, et les cases (chacune ne lit que son rectangle) se découpent sur tous les cœurs.
 fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
     let echelle = HAUTEUR * ch as f32 / 2.0 / HAUTEUR_CASE;
-    let (planches, ou): (Vec<(usize, Vec<[f32; 4]>)>, Vec<(Rangee, usize, usize, usize)>) = if perso == Perso::Galadriel {
+    let (planches, ou): (Vec<(usize, Vec<[u8; 4]>)>, Vec<(Rangee, usize, usize, usize)>) = if perso == Perso::Galadriel {
         let (w, rgba) = decoder(GALADRIEL)?;
         let ou = RANGEES.iter().filter_map(|&rangee| rangee.ou_chez(perso).map(|(_, r, n)| (rangee, r, n))).flat_map(|(rangee, r, n)| (0..n.min(COLONNES)).map(move |i| (rangee, 0, r, i))).collect();
         (vec![(w, rgba)], ou)
@@ -417,7 +417,7 @@ fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
             for ((w, rgba), (wc, calque)) in planches.iter_mut().zip(sur_les_coeurs(calques.to_vec(), decoder).into_iter().collect::<Option<Vec<_>>>()?) {
                 if wc == *w && calque.len() == rgba.len() {
                     for (p, c) in rgba.iter_mut().zip(calque) {
-                        if c[3] > 0.0 {
+                        if c[3] > 0 {
                             *p = c;
                         }
                     }
@@ -471,7 +471,7 @@ fn rvb([h, s, v]: [f32; 3]) -> [f32; 3] {
 /// La tenue de la session sur le pet : ce qui a la teinte de sa cape verte (la capuche, la
 /// tunique, la gourde) prend celle de la cape `cape`, chaque nuance à sa place. Les valeurs
 /// suivent de loin (racine du rapport) : les capes en lettres sont plus vives que la sienne.
-fn teindre(rgba: &mut [[f32; 4]], cape: u8) {
+fn teindre(rgba: &mut [[u8; 4]], cape: u8) {
     let hexa = |c: u32| [(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0];
     let Some(cible) = super::accessoires::PALETTE.get(cape as usize).copied().flatten().filter(|_| cape != b'O') else {
         return;
@@ -481,23 +481,24 @@ fn teindre(rgba: &mut [[f32; 4]], cape: u8) {
     let kv = if cape == b'7' { t[2] / r[2] } else { (t[2] / r[2]).sqrt() };
     let ks = t[1] / r[1];
     for p in rgba {
-        if p[3] < 1.0 {
+        if p[3] == 0 {
             continue;
         }
-        let a = p[3] / 255.0;
-        let [h, s, v] = tsv([p[0] / a / 255.0, p[1] / a / 255.0, p[2] / a / 255.0]);
+        let a = p[3] as f32 / 255.0;
+        let [h, s, v] = tsv([p[0] as f32 / a / 255.0, p[1] as f32 / a / 255.0, p[2] as f32 / a / 255.0]);
         if !(50.0 / 360.0..=110.0 / 360.0).contains(&h) || s <= 0.25 || v <= 0.12 {
             continue;
         }
         let n = rvb([(t[0] + h - r[0]).rem_euclid(1.0), (s * ks).min(1.0), (v * kv).min(1.0)]);
         for c in 0..3 {
-            p[c] = n[c] * 255.0 * a;
+            p[c] = (n[c] * 255.0 * a).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
 
-/// Une planche en RGBA (alpha prémultiplié, en flottants) et sa largeur.
-fn decoder(planche: &[u8]) -> Option<(usize, Vec<[f32; 4]>)> {
+/// Une planche en RGBA (alpha prémultiplié, un octet par canal : 4 octets le pixel, quand des flottants en prenaient 16,
+/// soit ~0,5 Go passager pour la planche de Scorpheus au double, 11-12) et sa largeur.
+fn decoder(planche: &[u8]) -> Option<(usize, Vec<[u8; 4]>)> {
     let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(planche)).ok()?;
     let (w, h) = d.dimensions();
     let mut brut = vec![0u8; d.output_buffer_size()?];
@@ -506,8 +507,9 @@ fn decoder(planche: &[u8]) -> Option<(usize, Vec<[f32; 4]>)> {
     let rgba = brut
         .chunks_exact(n)
         .map(|p| {
-            let a = if n == 4 { p[3] as f32 / 255.0 } else { 1.0 };
-            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a * 255.0]
+            let a = if n == 4 { p[3] as u16 } else { 255 };
+            let m = |c: u8| ((c as u16 * a + 127) / 255) as u8;
+            [m(p[0]), m(p[1]), m(p[2]), a as u8]
         })
         .collect::<Vec<_>>();
     (rgba.len() == (w * h) as usize).then_some((w as usize, rgba))
@@ -541,7 +543,7 @@ fn poids(n: usize, sortie: usize, echelle: f32) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso) -> Case {
+fn case(rgba: &[[u8; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso) -> Case {
     let (cw, chh) = CASE;
     let (sw, sh) = ((cw as f32 * echelle).round() as usize, (chh as f32 * echelle).round() as usize);
     let (px_, py_) = (poids(cw, sw, echelle), poids(chh, sh, echelle));
@@ -554,7 +556,7 @@ fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, p
             for (k, w) in p.iter().enumerate() {
                 let v = ligne[a + k];
                 for c in 0..4 {
-                    s[c] += v[c] * w;
+                    s[c] += v[c] as f32 * w;
                 }
             }
             large[y * sw + o] = s;
@@ -808,8 +810,8 @@ mod tests {
         for (planche, rangees) in PLANCHES.iter().chain([&GALADRIEL]).zip([18, 6, 13]) {
             let (w, rgba) = decoder(planche).unwrap();
             assert_eq!((w, rgba.len() / w), (COLONNES * CASE.0, rangees * CASE.1));
-            assert!(rgba.iter().all(|p| p[3] == 0.0 || p[3] == 255.0), "alpha à demi");
-            let rose = rgba.iter().filter(|p| p[3] > 0.0 && p[0].min(p[2]) - p[1] > 40.0).count();
+            assert!(rgba.iter().all(|p| p[3] == 0 || p[3] == 255), "alpha à demi");
+            let rose = rgba.iter().filter(|p| p[3] > 0 && p[0].min(p[2]) as i32 - p[1] as i32 > 40).count();
             assert_eq!(rose, 0, "pixels rosés");
         }
     }

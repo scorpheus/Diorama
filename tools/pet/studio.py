@@ -31,11 +31,13 @@ ICI = os.path.dirname(os.path.abspath(__file__))
 PET = os.path.join(ICI, '..', '..', 'rendu', 'pet')
 SORTIE = os.path.join(ICI, 'studio')  # ignoré par git
 
-# une case : l'épée de la trempe tendue à 132 px à gauche du corps, le marteau de la frappe (retournée) à 108 à droite, 206 px de haut
-# (balai, sommeil) ; pet.rs : CASE, PIED, HAUTEUR_CASE
-CASE = (248, 216)
-PIED = (136, 211)
-HAUTEUR = 198
+# le personnage à 396 px de haut, deux fois sa taille à l'écran pour une cellule de 19 px : le jeu le réduit toujours,
+# ne l'agrandit jamais (user, 11-12 : « je veux que ça soit beau, donc passe les images à la bonne taille ») ; une
+# case : l'épée de la trempe tendue à 264 px à gauche du corps, le marteau de la frappe (retournée) à 216 à droite,
+# 412 de haut (balai, sommeil), la joie de Galadriel plus haut ; pet.rs : CASE, PIED, HAUTEUR_CASE
+CASE = (504, 440)
+PIED = (276, 430)
+HAUTEUR = 396
 COLONNES = 8
 
 # la taille qu'une rangée donne au personnage, pour régler l'échelle de sa planche : debout, la crête à HAUTEUR ; en
