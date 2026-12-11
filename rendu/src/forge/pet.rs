@@ -1,7 +1,8 @@
 //! Scorpheus en sprites peints, dessinés par Nano Banana 3 (10-12-2026) et mis au format du jeu par
 //! tools/pet/studio.py : rendu/pet/scorpheus.webp (neuf rangées, ses états) et rendu/pet/forge.webp (six rangées,
 //! les gestes de la forge, outils en main). Peint au vrai pixel de l'écran par-dessus la forge, à la place du
-//! personnage en lettres, de la taille de celui-ci, et sous les mêmes lampes. Galadriel, d'après son pet de Codex.
+//! personnage en lettres, de la taille de celui-ci, et sous les mêmes lampes. Galadriel de même (rendu/pet/galadriel.webp,
+//! treize rangées, 11-12-2026).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,33 +14,17 @@ const PLANCHES: [&[u8]; 2] = [include_bytes!("../../pet/scorpheus.webp"), includ
 /// les calques de Nano Banana 3) ; un accessoire sans calque : le pet sans.
 const CALQUES: [(Accessoire, [&[u8]; 2]); 1] =
     [(Accessoire::Lunettes, [include_bytes!("../../pet/lunettes_scorpheus.webp"), include_bytes!("../../pet/lunettes_forge.webp")])];
-/// Galadriel d'après son pet de Codex : neuf rangées pleines de huit cases, détourée sur du vert.
+/// Galadriel : ses neuf premières rangées dans l'ordre de celles de Scorpheus, puis les siennes (studio.py).
 const GALADRIEL: &[u8] = include_bytes!("../../pet/galadriel.webp");
 const COLONNES: usize = 8;
 
-/// La découpe des planches d'un personnage : la taille d'une case, et le point de la case qui se pose au sol (sous
-/// ses pattes, sur la verticale du haut du corps).
-#[derive(Clone, Copy)]
-struct Format {
-    case: (usize, usize),
-    pied: (f32, f32),
-}
+/// La découpe des planches (tools/pet/studio.py, CASE et PIED) : la taille d'une case, et le point de la case qui se
+/// pose au sol, sous ses pattes, sur la verticale du haut du corps. L'épée tendue de la trempe tient à gauche, le
+/// marteau à droite.
+const CASE: (usize, usize) = (248, 216);
+const PIED: (f32, f32) = (136.0, 211.0);
 
-/// Ce qu'écrit tools/pet/studio.py (CASE, PIED) : l'épée tendue de la trempe tient à gauche, le marteau à droite.
-const SCORPHEUS: Format = Format { case: (248, 216), pied: (136.0, 211.0) };
-/// Le format des pets de Codex.
-const CODEX: Format = Format { case: (192, 208), pied: (96.0, 203.0) };
-
-impl Perso {
-    const fn format(self) -> Format {
-        match self {
-            Perso::Scorpheus => SCORPHEUS,
-            Perso::Galadriel => CODEX,
-        }
-    }
-}
-
-/// Sa hauteur dans la case, de la crête aux pattes (studio.py, HAUTEUR ; et les pets de Codex) ; et dans la forge,
+/// Sa hauteur dans la case, de la crête aux pattes (studio.py, HAUTEUR) ; et dans la forge,
 /// en pixels de forge : celle du personnage en lettres.
 const HAUTEUR_CASE: f32 = 198.0;
 pub const HAUTEUR: f32 = 26.0;
@@ -84,9 +69,13 @@ pub enum Rangee {
     Gratte,
     /// il boit à sa gourde
     Gourde,
+    /// Galadriel : une étoile levée de ses mains, qui monte et s'éteint (l'envoi)
+    Benediction,
+    /// Galadriel : un geste en arc, une traînée d'argent (le balai)
+    Rangement,
 }
 
-const RANGEES: [Rangee; 24] = [
+const RANGEES: [Rangee; 26] = [
     Rangee::Repos,
     Rangee::Droite,
     Rangee::Gauche,
@@ -111,26 +100,34 @@ const RANGEES: [Rangee; 24] = [
     Rangee::Baillement,
     Rangee::Gratte,
     Rangee::Gourde,
+    Rangee::Benediction,
+    Rangee::Rangement,
 ];
 
 impl Rangee {
-    /// Sa planche, sa rangée dans la planche, et combien d'images elle tient, chez `perso` ;
-    /// Galadriel n'a que les neuf premières rangées, celles de son pet, de huit images chacune.
+    /// Sa planche, sa rangée dans la planche, et combien d'images elle tient, chez `perso` ; une rangée qu'il n'a pas :
+    /// aucune.
     const fn ou_chez(self, perso: Perso) -> Option<(usize, usize, usize)> {
         match perso {
-            Perso::Scorpheus => Some(self.ou()),
-            Perso::Galadriel => {
-                let (p, r, _) = self.ou();
-                if p == 0 && r < 9 {
-                    Some((0, r, 8))
-                } else {
-                    None
-                }
-            }
+            Perso::Scorpheus => match self {
+                Rangee::Benediction | Rangee::Rangement => None,
+                _ => Some(self.ou()),
+            },
+            Perso::Galadriel => match self {
+                Rangee::Repos | Rangee::Attente | Rangee::Travail | Rangee::Relecture => Some((0, self.ou().1, 6)),
+                Rangee::Droite | Rangee::Gauche | Rangee::Echec => Some((0, self.ou().1, 8)),
+                Rangee::Salut => Some((0, 3, 4)),
+                Rangee::Saut => Some((0, 4, 5)),
+                Rangee::Reflexion => Some((0, 9, 6)),
+                Rangee::Sommeil => Some((0, 10, 4)),
+                Rangee::Benediction => Some((0, 11, 6)),
+                Rangee::Rangement => Some((0, 12, 6)),
+                _ => None,
+            },
         }
     }
 
-    /// Sa planche, sa rangée dans la planche, et combien d'images elle tient.
+    /// Sa planche, sa rangée dans la planche, et combien d'images elle tient, chez Scorpheus.
     const fn ou(self) -> (usize, usize, usize) {
         match self {
             Rangee::Repos => (0, 0, 6),
@@ -157,6 +154,7 @@ impl Rangee {
             Rangee::Baillement => (0, 15, 4),
             Rangee::Gratte => (0, 16, 4),
             Rangee::Gourde => (0, 17, 4),
+            Rangee::Benediction | Rangee::Rangement => (0, 0, 0),
         }
     }
 }
@@ -238,28 +236,27 @@ pub fn moment(a: Activite, tick: i64, w: &Monde) -> (Rangee, usize) {
     }
 }
 
-/// L'image du moment pour Galadriel : son pet seul, sans outil ; ce qu'elle fait se voit dans
-/// le belvédère (belvedere.rs). Elle glisse plus qu'elle ne marche : une image tous les deux pixels.
+/// L'image du moment pour Galadriel : sans outil ; ce qu'elle fait se voit dans le belvédère (belvedere.rs). Elle
+/// glisse : sa robe flotte au fil des tics, pas des pixels marchés.
 pub fn moment_galadriel(a: Activite, tick: i64, w: &Monde) -> (Rangee, usize) {
     use Rangee::*;
-    let boucle = |r: Rangee, tics: i64, n: usize| (r, (tick.div_euclid(tics) as usize) % n);
+    let boucle = |r: Rangee, tics: i64| (r, (tick.div_euclid(tics) as usize) % r.ou_chez(Perso::Galadriel).map_or(1, |o| o.2));
     if w.walking {
-        let r = if w.facing < 0 { Gauche } else { Droite };
-        return (r, (w.x * w.facing.signum()).rem_euclid(8) as usize);
+        return boucle(if w.facing < 0 { Gauche } else { Droite }, 2);
     }
     match a {
-        // au travail : ses mains sur le flot du bassin (les deux dernières cases filent, gardées pour la marche)
-        Activite::Running => boucle(Travail, 3, 6),
-        Activite::Thinking => boucle(Relecture, 3, 8),
-        Activite::Review | Activite::Quench => boucle(Relecture, 2, 8),
-        Activite::Waiting => boucle(Attente, 3, 8),
-        Activite::Failed => boucle(Echec, 3, 8),
-        Activite::Jumping | Activite::Waking => boucle(Saut, 2, 8),
-        Activite::Waving | Activite::Ship => boucle(Salut, 2, 8),
-        Activite::Sweep => boucle(Saut, 3, 8),
-        // assoupie : les yeux clos de sa rangée d'attente
-        Activite::Sleep => (Attente, 3),
-        Activite::Idle | Activite::Away => boucle(Repos, 3, 8),
+        // au travail : ses mains tissent la lumière au-dessus du bassin
+        Activite::Running => boucle(Travail, 3),
+        Activite::Thinking => boucle(Reflexion, 3),
+        Activite::Review | Activite::Quench => boucle(Relecture, 3),
+        Activite::Waiting => boucle(Attente, 3),
+        Activite::Failed => boucle(Echec, 3),
+        Activite::Jumping | Activite::Waking => boucle(Saut, 2),
+        Activite::Waving => boucle(Salut, 2),
+        Activite::Ship => boucle(Benediction, 2),
+        Activite::Sweep => boucle(Rangement, 3),
+        Activite::Sleep => boucle(Sommeil, 4),
+        Activite::Idle | Activite::Away => boucle(Repos, 3),
     }
 }
 
@@ -404,10 +401,8 @@ fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync)
 /// la cape se teint par tranches, et les cases (chacune ne lit que son rectangle) se découpent sur tous les cœurs.
 fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
     let echelle = HAUTEUR * ch as f32 / 2.0 / HAUTEUR_CASE;
-    let format = perso.format();
     let (planches, ou): (Vec<(usize, Vec<[f32; 4]>)>, Vec<(Rangee, usize, usize, usize)>) = if perso == Perso::Galadriel {
-        let (w, mut rgba) = decoder(GALADRIEL)?;
-        reparer(w, &mut rgba);
+        let (w, rgba) = decoder(GALADRIEL)?;
         let ou = RANGEES.iter().filter_map(|&rangee| rangee.ou_chez(perso).map(|(_, r, n)| (rangee, r, n))).flat_map(|(rangee, r, n)| (0..n.min(COLONNES)).map(move |i| (rangee, 0, r, i))).collect();
         (vec![(w, rgba)], ou)
     } else {
@@ -429,16 +424,13 @@ fn faire(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> Option<Cases> {
                 }
             }
         }
-        let ou = RANGEES.iter().flat_map(|&rangee| {
-            let (p, r, n) = rangee.ou();
-            (0..n.min(COLONNES)).map(move |i| (rangee, p, r, i))
-        }).collect();
+        let ou = RANGEES.iter().filter_map(|&rangee| rangee.ou_chez(perso).map(|o| (rangee, o))).flat_map(|(rangee, (p, r, n))| (0..n.min(COLONNES)).map(move |i| (rangee, p, r, i))).collect();
         (planches, ou)
     };
     let planches = &planches;
     let toutes = sur_les_coeurs(ou, |(rangee, p, r, i)| {
         let (w, rgba) = &planches[p];
-        ((rangee, i), case(rgba, *w, i * format.case.0, r * format.case.1, echelle, perso, format))
+        ((rangee, i), case(rgba, *w, i * CASE.0, r * CASE.1, echelle, perso))
     });
     Some(Cases(toutes.into_iter().collect()))
 }
@@ -521,168 +513,6 @@ fn decoder(planche: &[u8]) -> Option<(usize, Vec<[f32; 4]>)> {
     (rgba.len() == (w * h) as usize).then_some((w as usize, rgba))
 }
 
-/// La somme des couleurs de pixels pleins, et leur moyenne opaque.
-fn moyenne(rgba: &[[f32; 4]], pixels: &[usize]) -> [f32; 4] {
-    let n = pixels.len().max(1) as f32;
-    let s = pixels.iter().fold([0.0f32; 3], |s, &v| [s[0] + rgba[v][0], s[1] + rgba[v][1], s[2] + rgba[v][2]]);
-    [s[0] / n, s[1] / n, s[2] / n, 255.0]
-}
-
-/// Ce que le détourage a laissé sur la planche de Galadriel. Le vert du fond mêlé aux couleurs en
-/// est ôté (plus de vert que de rouge et de bleu : ni la robe ni les runes cyan n'en ont). Le bord devient net, plein ou vide : ni voile ni liseré à demi transparent. Les
-/// points perdus autour s'en vont, les piqûres du bord se comblent, les éclats sombres d'un bord
-/// clair prennent la couleur de leurs voisins, et un bord clair que le détourage a mis à nu
-/// reprend un trait sombre de sa teinte. Ce qu'il a pris pour du fond au-dedans (l'intérieur des
-/// oreilles, des traînées dans la fourrure), un trou que le fond du dehors n'atteint pas, est
-/// rempli des couleurs autour, du bord vers le centre.
-fn reparer(w: usize, rgba: &mut [[f32; 4]]) {
-    let h = rgba.len() / w;
-    let vide = |p: &[f32; 4]| p[3] <= 40.0;
-    let voisins = |i: usize| {
-        let (x, y) = (i % w, i / w);
-        [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().filter_map(move |(dx, dy): (i32, i32)| {
-            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-            ((0..w as i32).contains(&nx) && (0..h as i32).contains(&ny)).then(|| ny as usize * w + nx as usize)
-        })
-    };
-    let huit = |i: usize| {
-        let (x, y) = (i % w, i / w);
-        [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)].into_iter().filter_map(move |(dx, dy): (i32, i32)| {
-            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-            ((0..w as i32).contains(&nx) && (0..h as i32).contains(&ny)).then(|| ny as usize * w + nx as usize)
-        })
-    };
-    // chaque passe lit la planche entière, sur tous les cœurs, puis écrit ce qu'elle a retenu, dans l'ordre (Völund,
-    // 01-12 : ~0,1 s par planche d'un seul fil) ; au pixel près comme avant
-    let tranche = rgba.len().div_ceil(16).max(4096);
-    std::thread::scope(|s| {
-        for t in rgba.chunks_mut(tranche) {
-            s.spawn(move || {
-                for p in t {
-                    let m = p[1] - p[0].max(p[2]);
-                    if m > 0.0 {
-                        p[1] -= m;
-                    }
-                    // plein ou vide
-                    if p[3] < 128.0 {
-                        *p = [0.0; 4];
-                    } else {
-                        let k = 255.0 / p[3];
-                        *p = [p[0] * k, p[1] * k, p[2] * k, 255.0];
-                    }
-                }
-            });
-        }
-    });
-    let n = rgba.len();
-    let lum = |p: &[f32; 4]| (p[0] + p[1] + p[2]) / 3.0;
-    // les points perdus : un pixel plein qui n'a qu'un voisin plein au plus
-    for _ in 0..2 {
-        let l: &[[f32; 4]] = rgba;
-        let seuls = retenus(n, |i| (!vide(&l[i]) && huit(i).filter(|&v| !vide(&l[v])).count() < 2).then_some(i));
-        for i in seuls {
-            rgba[i] = [0.0; 4];
-        }
-    }
-    // les piqûres du bord : un vide pris sur trois côtés au moins, comblé de ses voisins
-    for _ in 0..2 {
-        let l: &[[f32; 4]] = rgba;
-        let comble = retenus(n, |i| {
-            if !vide(&l[i]) {
-                return None;
-            }
-            let pleins: Vec<usize> = voisins(i).filter(|&v| !vide(&l[v])).collect();
-            (pleins.len() >= 3).then(|| (i, moyenne(l, &pleins)))
-        });
-        for (i, p) in comble {
-            rgba[i] = p;
-        }
-    }
-    // les éclats sombres restés sur un bord clair : la couleur des voisins clairs
-    let bord = |rgba: &[[f32; 4]], i: usize| !vide(&rgba[i]) && voisins(i).any(|v| vide(&rgba[v]));
-    let l: &[[f32; 4]] = rgba;
-    let eclats = retenus(n, |i| {
-        if !(bord(l, i) && lum(&l[i]) < 70.0) {
-            return None;
-        }
-        let pleins: Vec<usize> = huit(i).filter(|&v| !vide(&l[v])).collect();
-        let clairs: Vec<usize> = pleins.iter().copied().filter(|&v| lum(&l[v]) >= 70.0).collect();
-        (!pleins.is_empty() && lum(&moyenne(l, &pleins)) > 150.0 && !clairs.is_empty()).then(|| (i, moyenne(l, &clairs)))
-    });
-    for (i, p) in eclats {
-        rgba[i] = p;
-    }
-    // le contour : autour d'un bord clair, un trait sombre de sa teinte
-    let l: &[[f32; 4]] = rgba;
-    let traits = retenus(n, |i| {
-        if !vide(&l[i]) {
-            return None;
-        }
-        let clairs: Vec<usize> = voisins(i).filter(|&v| bord(l, v) && lum(&l[v]) > 110.0).collect();
-        (!clairs.is_empty()).then(|| {
-            let m = moyenne(l, &clairs);
-            (i, [m[0] * 0.28 + 14.0 * 0.72, m[1] * 0.28 + 14.0 * 0.72, m[2] * 0.28 + 30.0 * 0.72, 255.0])
-        })
-    });
-    for (i, p) in traits {
-        rgba[i] = p;
-    }
-    // le fond du dehors : le vide qui touche le bord de la planche
-    let mut dehors = vec![false; n];
-    let l: &[[f32; 4]] = rgba;
-    let mut pile: Vec<usize> = retenus(n, |i| ((i % w == 0 || i % w == w - 1 || i < w || i >= w * (h - 1)) && vide(&l[i])).then_some(i));
-    pile.iter().for_each(|&i| dehors[i] = true);
-    while let Some(i) = pile.pop() {
-        for v in voisins(i) {
-            if !dehors[v] && vide(&rgba[v]) {
-                dehors[v] = true;
-                pile.push(v);
-            }
-        }
-    }
-    let l: &[[f32; 4]] = rgba;
-    let mut trous: Vec<usize> = retenus(n, |i| (!dehors[i] && vide(&l[i])).then_some(i));
-    let mut plein: Vec<bool> = rgba.iter().map(|p| !vide(p)).collect();
-    while !trous.is_empty() {
-        let (l, pl, tr): (&[[f32; 4]], &[bool], &[usize]) = (rgba, &plein, &trous);
-        let faits = retenus(tr.len(), |k| {
-            let i = tr[k];
-            let (mut somme, mut n) = ([0.0f32; 3], 0.0);
-            for v in voisins(i).filter(|&v| pl[v]) {
-                let p = l[v];
-                for c in 0..3 {
-                    somme[c] += p[c] / p[3] * 255.0;
-                }
-                n += 1.0;
-            }
-            (n > 0.0).then(|| (i, [somme[0] / n, somme[1] / n, somme[2] / n, 255.0]))
-        });
-        if faits.is_empty() {
-            break;
-        }
-        for &(i, p) in &faits {
-            rgba[i] = p;
-            plein[i] = true;
-        }
-        trous.retain(|&i| !plein[i]);
-    }
-}
-
-/// Les `i` de `0..n` que `f` retient, avec ce qu'elle en rend, dans l'ordre de `i` : calculés sur tous les cœurs, par
-/// tranches contiguës recollées dans l'ordre.
-fn retenus<R: Send>(n: usize, f: impl Fn(usize) -> Option<R> + Sync) -> Vec<R> {
-    let fils = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16);
-    if fils <= 1 || n < 32_768 {
-        return (0..n).filter_map(f).collect();
-    }
-    let par = n.div_ceil(fils);
-    let f = &f;
-    std::thread::scope(|s| {
-        let fils: Vec<_> = (0..fils).map(|k| s.spawn(move || (k * par..((k + 1) * par).min(n)).filter_map(f).collect::<Vec<R>>())).collect();
-        fils.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-    })
-}
-
 /// Lanczos à deux lobes : net sans trop d'auréole sur les contours d'un pixel art.
 fn lanczos(x: f32) -> f32 {
     let x = x.abs();
@@ -711,9 +541,8 @@ fn poids(n: usize, sortie: usize, echelle: f32) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso, format: Format) -> Case {
-    let (cw, chh) = format.case;
+fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, perso: Perso) -> Case {
+    let (cw, chh) = CASE;
     let (sw, sh) = ((cw as f32 * echelle).round() as usize, (chh as f32 * echelle).round() as usize);
     let (px_, py_) = (poids(cw, sw, echelle), poids(chh, sh, echelle));
     // en largeur d'abord, puis en hauteur
@@ -776,8 +605,8 @@ fn case(rgba: &[[f32; 4]], largeur: usize, x0: usize, y0: usize, echelle: f32, p
         }
     }
     Case {
-        dx: gx as i32 - (format.pied.0 * echelle).round() as i32,
-        dy: gy as i32 - (format.pied.1 * echelle).round() as i32,
+        dx: gx as i32 - (PIED.0 * echelle).round() as i32,
+        dy: gy as i32 - (PIED.1 * echelle).round() as i32,
         w,
         h,
         px,
@@ -973,15 +802,36 @@ mod tests {
         assert!(d.w.abs_diff(g.w) <= 1 && d.h == g.h, "{:?} {:?}", (d.w, d.h), (g.w, g.h));
     }
 
-    /// Les planches de Scorpheus ont la taille que studio.py écrit, chaque pixel plein ou vide, sans reste du fond.
+    /// Les planches de Scorpheus et de Galadriel ont la taille que studio.py écrit, chaque pixel plein ou vide, sans reste du fond.
     #[test]
     fn les_planches_ont_le_format_de_studio() {
-        for (planche, rangees) in PLANCHES.iter().zip([18, 6]) {
+        for (planche, rangees) in PLANCHES.iter().chain([&GALADRIEL]).zip([18, 6, 13]) {
             let (w, rgba) = decoder(planche).unwrap();
-            assert_eq!((w, rgba.len() / w), (COLONNES * SCORPHEUS.case.0, rangees * SCORPHEUS.case.1));
+            assert_eq!((w, rgba.len() / w), (COLONNES * CASE.0, rangees * CASE.1));
             assert!(rgba.iter().all(|p| p[3] == 0.0 || p[3] == 255.0), "alpha à demi");
             let rose = rgba.iter().filter(|p| p[3] > 0.0 && p[0].min(p[2]) - p[1] > 40.0).count();
             assert_eq!(rose, 0, "pixels rosés");
+        }
+    }
+
+    /// Galadriel a toutes ses rangées, à sa taille, et rien de ce qu'elle n'a pas.
+    #[test]
+    fn galadriel_a_ses_treize_rangees() {
+        let c = cases(Perso::Galadriel, 19, b'O', Accessoire::Aucun).unwrap();
+        for &r in &RANGEES {
+            match r.ou_chez(Perso::Galadriel) {
+                Some((_, _, n)) => (0..n).for_each(|i| assert!(c.case(r, i).is_some_and(|k| k.w > 0), "{r:?} {i}")),
+                None => assert!(c.case(r, 0).is_none(), "{r:?}"),
+            }
+        }
+        assert!((225..=260).contains(&c.case(Rangee::Repos, 0).unwrap().h));
+        // chacun de ses moments tombe sur une image qu'elle a
+        let w = Monde::default();
+        for a in [Activite::Idle, Activite::Running, Activite::Thinking, Activite::Review, Activite::Waiting, Activite::Failed, Activite::Jumping, Activite::Waving, Activite::Ship, Activite::Sweep, Activite::Sleep] {
+            for t in 0..40 {
+                let (r, i) = moment_galadriel(a, t, &w);
+                assert!(c.case(r, i).is_some(), "{a:?} {t} : {r:?} {i}");
+            }
         }
     }
 
@@ -989,7 +839,7 @@ mod tests {
     #[test]
     fn les_lunettes_se_posent_sur_chaque_image() {
         let (nu, lu) = (cases(Perso::Scorpheus, 19, b'O', Accessoire::Aucun).unwrap(), cases(Perso::Scorpheus, 19, b'O', Accessoire::Lunettes).unwrap());
-        for &r in &RANGEES {
+        for &r in RANGEES.iter().filter(|r| r.ou_chez(Perso::Scorpheus).is_some()) {
             for i in 0..r.ou().2 {
                 let (a, b) = (nu.case(r, i).unwrap(), lu.case(r, i).unwrap());
                 assert!(a.px != b.px, "{r:?} {i} sans lunettes");

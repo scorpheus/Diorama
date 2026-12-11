@@ -1,10 +1,10 @@
-"""Les planches de Scorpheus dessinées par Nano Banana 3 (Image Studio, 10-12-2026), mises au format du jeu.
+"""Les planches de Scorpheus et de Galadriel dessinées par Nano Banana 3 (Image Studio, 10-12-2026), mises au format du jeu.
 
-python tools/pet/studio.py <dossier>   → rendu/pet/scorpheus.webp et rendu/pet/forge.webp, et dans tools/pet/studio/
-                                          un aperçu de chaque planche, un GIF par rangée, le rapport
+python tools/pet/studio.py <dossier>   → rendu/pet/<planche>.webp pour chaque planche dont <dossier> tient toutes
+                                          les sources, et dans tools/pet/studio/ un aperçu, un GIF par rangée, le rapport
 
 <dossier> tient les planches qu'il a rendues, en PNG transparent (ou sur un magenta franc) : pet1 à pet4, marche,
-forge1, forge2 (.png) ; chacune une rangée par animation, dans l'ordre de RANGEES ci-dessous, les images de gauche à
+forge1, forge2 (Scorpheus : scorpheus.webp, forge.webp), gala1 à gala3 (Galadriel : galadriel.webp) ; chacune une rangée par animation, dans l'ordre de RANGEES ci-dessous, les images de gauche à
 droite ; et les calques d'accessoires, <accessoire>_<source>.png (ACCESSOIRES). Les prompts : nano_banana/20261210,
 hors git.
 
@@ -67,8 +67,18 @@ RANGEES = {
         ('forge2', [('envoi', 7, [(3, False)], DEBOUT), ('balai', 5, [(4, False)], DEBOUT),
                     ('sommeil', 2, [(5, False)], None)]),
     ],
+    # Galadriel, du capuchon à l'ourlet qui flotte (user, 10-12 : « il faudra faire pareil pour Galadriel et
+    # l'améliorer aussi ») ; ses neuf premières rangées dans l'ordre de celles de Scorpheus
+    'galadriel': [
+        ('gala1', [('repos', 6, [(0, False)], DEBOUT), ('glisse', 8, [(1, False), (2, True)], None),
+                   ('salut', 4, [(3, False)], None), ('joie', 5, [(4, False)], None)]),
+        ('gala2', [('echec', 8, [(5, False)], None), ('attente', 6, [(6, False)], DEBOUT),
+                   ('travail', 6, [(7, False)], None), ('relecture', 6, [(8, False)], DEBOUT)]),
+        ('gala3', [('reflexion', 6, [(9, False)], DEBOUT), ('sommeil', 4, [(10, False)], None),
+                   ('benediction', 6, [(11, False)], None), ('rangement', 6, [(12, False)], None)]),
+    ],
 }
-NB_RANGEES = {'scorpheus': 18, 'forge': 6}
+NB_RANGEES = {'scorpheus': 18, 'forge': 6, 'galadriel': 13}
 
 # les accessoires, chacun un calque par source : <accessoire>_<source>.png, de la taille de la source, l'accessoire
 # seul à la place qu'il a sur le personnage (Nano Banana 3 les sort ainsi). Un accessoire n'entre dans le jeu
@@ -224,7 +234,7 @@ def ranger_calques(dossier, rap):
     <accessoire>_*.png (une génération en lot les nomme comme elle veut), reconnu à ce que ses pixels tombent sur le
     personnage d'une seule source, à 85 % au moins."""
     import glob
-    sources = [s for planches in RANGEES.values() for s, _ in planches]
+    sources = [s for planches in RANGEES.values() for s, _ in planches if os.path.exists(os.path.join(dossier, s + '.png'))]
     alphas = {}
 
     def alpha(src):
@@ -259,6 +269,10 @@ def faire(dossier):
     rap = Rapport()
     rangés = ranger_calques(dossier, rap)
     for fichier, sources in RANGEES.items():
+        absentes = [s for s, _ in sources if not os.path.exists(os.path.join(dossier, s + '.png'))]
+        if absentes:
+            rap.dit(f'{fichier} : pas dans ce dossier ({", ".join(a + ".png" for a in absentes)}), laissée telle quelle')
+            continue
         taille = (COLONNES * CASE[0], NB_RANGEES[fichier] * CASE[1])
         out = Image.new('RGBA', taille, (0, 0, 0, 0))
         calques = {acc: Image.new('RGBA', taille, (0, 0, 0, 0)) for acc in ACCESSOIRES}
