@@ -178,11 +178,27 @@ pub fn decalage(a: Activite, w: &Monde) -> f32 {
 /// moulinaient deux fois trop vite.
 const PAS_MARCHE: i32 = 2;
 
+/// Les images de Scorpheus que Nano Banana a ratées (studio/retours/pet4.png) : la patte au menton et la patte qui
+/// bâille sont dessinées en plus de celle posée sur la sacoche, trois pattes ; au bâillement étiré, le marteau flotte
+/// sans patte pour le tenir. Jamais jouées, en attendant qu'elles soient refaites (user, 12-12 : « il a 3 bras […]
+/// bien faire attention que les animations ne se mélangent pas »).
+const RATEES: [(Rangee, usize); 4] = [(Rangee::Reflexion, 2), (Rangee::Reflexion, 3), (Rangee::Baillement, 1), (Rangee::Baillement, 2)];
+
+/// La `k`-ième image jouable de la rangée `r` chez Scorpheus, en boucle : ses images sans les ratées.
+fn jouable(r: Rangee, k: usize) -> usize {
+    let n = r.ou().2;
+    let bonnes = (0..n).filter(|&i| !RATEES.contains(&(r, i))).count();
+    if bonnes == 0 {
+        return k % n.max(1);
+    }
+    (0..n).filter(|&i| !RATEES.contains(&(r, i))).nth(k % bonnes).unwrap_or(0)
+}
+
 /// L'image du moment : sa rangée et sa case.
 pub fn moment(a: Activite, tick: i64, w: &Monde) -> (Rangee, usize) {
     use super::poses::Droite as D;
     use Rangee::*;
-    let boucle = |r: Rangee, tics: i64| (r, (tick.div_euclid(tics) as usize) % r.ou().2);
+    let boucle = |r: Rangee, tics: i64| (r, jouable(r, tick.div_euclid(tics) as usize));
     if w.walking {
         // ses pattes suivent le sol : une image tous les PAS_MARCHE pixels marchés, le cycle de deux pas couvrant
         // ce que ses foulées couvrent ; au balai, il balaie en allant vers la cour et le porte en revenant
@@ -802,6 +818,29 @@ mod tests {
         // la marche à gauche est le miroir de la droite (studio.py), au pixel d'arrondi près du centrage
         let (d, g) = (c.case(Rangee::Droite, 3).unwrap(), c.case(Rangee::Gauche, 3).unwrap());
         assert!(d.w.abs_diff(g.w) <= 1 && d.h == g.h, "{:?} {:?}", (d.w, d.h), (g.w, g.h));
+    }
+
+    /// Une image ratée (trois pattes, un marteau qui flotte) ne se joue jamais : ni dans sa boucle, ni dans aucun
+    /// moment, quels que soient l'activité, le tic, la marche (user, 12-12).
+    #[test]
+    fn les_images_ratees_ne_se_jouent_jamais() {
+        for &(r, _) in &RATEES {
+            let vues: std::collections::HashSet<usize> = (0..64).map(|k| jouable(r, k)).collect();
+            assert!(vues.iter().all(|&i| !RATEES.contains(&(r, i)) && i < r.ou().2), "{r:?} {vues:?}");
+            assert!(!vues.is_empty());
+        }
+        let noms = ["idle", "thinking", "running", "review", "waiting", "failed", "jumping", "waving", "quench", "ship", "sweep", "sleep", "waking", "away"];
+        let mut w = Monde::default();
+        for marche in [false, true] {
+            w.walking = marche;
+            for n in noms {
+                let a = Activite::de(n).unwrap();
+                for tick in 0..2000 {
+                    let m = moment(a, tick, &w);
+                    assert!(!RATEES.contains(&m), "{n} au tic {tick} : {m:?}");
+                }
+            }
+        }
     }
 
     /// Les planches de Scorpheus et de Galadriel ont la taille que studio.py écrit, chaque pixel plein ou vide, sans reste du fond.
