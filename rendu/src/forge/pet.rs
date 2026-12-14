@@ -178,11 +178,11 @@ pub fn decalage(a: Activite, w: &Monde) -> f32 {
 /// moulinaient deux fois trop vite.
 const PAS_MARCHE: i32 = 2;
 
-/// Les images de Scorpheus que Nano Banana a ratées (studio/retours/pet4.png) : la patte au menton et la patte qui
-/// bâille sont dessinées en plus de celle posée sur la sacoche, trois pattes ; au bâillement étiré, le marteau flotte
-/// sans patte pour le tenir. Jamais jouées, en attendant qu'elles soient refaites (user, 12-12 : « il a 3 bras […]
-/// bien faire attention que les animations ne se mélangent pas »).
-const RATEES: [(Rangee, usize); 4] = [(Rangee::Reflexion, 2), (Rangee::Reflexion, 3), (Rangee::Baillement, 1), (Rangee::Baillement, 2)];
+/// Les images de Scorpheus ratées par Nano Banana (trois pattes, un outil qui flotte) : jamais jouées, en attendant
+/// qu'elles soient refaites (user, 12-12 : « il a 3 bras […] bien faire attention que les animations ne se mélangent
+/// pas »). Vide : les quatre de pet4 (réflexion 3 et 4, bâillement 2 et 3) ont été retouchées dans Image Studio le
+/// 14-12 et remises dans la planche (nano_banana/20261210/reprise_3bras, reprendre.py).
+const RATEES: [(Rangee, usize); 0] = [];
 
 /// La `k`-ième image jouable de la rangée `r` chez Scorpheus, en boucle : ses images sans les ratées.
 fn jouable(r: Rangee, k: usize) -> usize {
