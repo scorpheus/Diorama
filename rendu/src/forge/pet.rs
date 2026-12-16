@@ -341,6 +341,11 @@ pub fn sans_attendre(oui: bool) {
     SANS_ATTENDRE.store(oui, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// La première peinture attend-elle ses images ? (`sans_attendre`)
+pub(super) fn attend() -> bool {
+    !SANS_ATTENDRE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Galadriel n'a ni cape de session ni accessoire : une seule tenue. Un accessoire sans calque ne fait pas de tenue
 /// à part.
 fn tenue(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> (Tenue, u8, Accessoire) {
@@ -394,7 +399,7 @@ pub fn cases_sans_attendre(perso: Perso, ch: u32, cape: u8, acc: Accessoire) -> 
 }
 
 /// `f` sur chaque élément, réparti entre les cœurs, dans l'ordre des éléments.
-fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+pub(super) fn sur_les_coeurs<T: Send, R: Send>(elements: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     let n = elements.len();
     let fils = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(n.max(1));
     if fils <= 1 {
@@ -514,7 +519,7 @@ fn teindre(rgba: &mut [[u8; 4]], cape: u8) {
 
 /// Une planche en RGBA (alpha prémultiplié, un octet par canal : 4 octets le pixel, quand des flottants en prenaient 16,
 /// soit ~0,5 Go passager pour la planche de Scorpheus au double, 11-12) et sa largeur.
-fn decoder(planche: &[u8]) -> Option<(usize, Vec<[u8; 4]>)> {
+pub(super) fn decoder(planche: &[u8]) -> Option<(usize, Vec<[u8; 4]>)> {
     let mut d = image_webp::WebPDecoder::new(std::io::Cursor::new(planche)).ok()?;
     let (w, h) = d.dimensions();
     let mut brut = vec![0u8; d.output_buffer_size()?];
@@ -532,7 +537,7 @@ fn decoder(planche: &[u8]) -> Option<(usize, Vec<[u8; 4]>)> {
 }
 
 /// Lanczos à deux lobes : net sans trop d'auréole sur les contours d'un pixel art.
-fn lanczos(x: f32) -> f32 {
+pub(super) fn lanczos(x: f32) -> f32 {
     let x = x.abs();
     if x < 1e-5 {
         1.0
@@ -675,6 +680,14 @@ pub fn peindre(a: &Acteur, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: 
     let demi = ch as f32 / 2.0; // un pixel de forge en hauteur
     let ox = ((a.x - x0 as f32) * cw as f32).round() as i32 + c.dx;
     let oy = (a.y * demi).round() as i32 + c.dy;
+    // sans lumière, la sienne : ses couleurs telles quelles, relief compris
+    poser(c, ox, oy, a.eclairage.as_ref(), RELIEF, pixels, w, h, x0, cw, ch)
+}
+
+/// Pose une case en (`ox`, `oy`), sous la lumière `e` lue entre les pixels de forge, multipliée par `relief`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn poser(c: &Case, ox: i32, oy: i32, e: Option<&Eclairage>, relief: f32, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: i32, ch: i32) -> Option<(i32, i32, i32, i32)> {
+    let demi = ch as f32 / 2.0;
     // les colonnes et les rangées de la case qui tombent dans l'image
     let (i0, i1) = ((-ox).max(0) as usize, (w as i32 - ox).clamp(0, c.w as i32) as usize);
     let (j0, j1) = ((-oy).max(0) as usize, (h as i32 - oy).clamp(0, c.h as i32) as usize);
@@ -683,10 +696,9 @@ pub fn peindre(a: &Acteur, pixels: &mut [u32], w: usize, h: usize, x0: i32, cw: 
     }
     // la lumière lue entre les centres des pixels de forge : la part horizontale est la même à
     // chaque rangée, la verticale la même sur toute une rangée
-    // sans lumière, la sienne : ses couleurs telles quelles, relief compris
-    let (ew, eh, ex0, ey0) = a.eclairage.as_ref().map_or((2, 2, 0, 0), |e| (e.w, e.h, e.x0, e.y0));
-    let fixe = |k: f32| (k * RELIEF * 256.0).round() as i32;
-    let k: Vec<[i32; 3]> = match &a.eclairage {
+    let (ew, eh, ex0, ey0) = e.map_or((2, 2, 0, 0), |e| (e.w, e.h, e.x0, e.y0));
+    let fixe = |k: f32| (k * relief * 256.0).round() as i32;
+    let k: Vec<[i32; 3]> = match e {
         Some(e) => e.k.iter().map(|v| [fixe(v[0]), fixe(v[1]), fixe(v[2])]).collect(),
         None => vec![[fixe(1.0); 3]; 4],
     };

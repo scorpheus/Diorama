@@ -15,7 +15,8 @@
 use std::f32::consts::PI;
 
 use super::atelier::{SH, YARD};
-use super::monde::{Activite, Envoi, Issue, ModeChat, Monde, Nouvelle, Saison, Saveur, Temps};
+use super::chat;
+use super::monde::{Activite, Chat, Envoi, Issue, ModeChat, Monde, Nouvelle, Saison, Saveur, Temps};
 use super::pet::Eclairage;
 use super::trace::{hex, mix, Rgb};
 
@@ -42,8 +43,8 @@ const PILIER: f32 = 478.0;
 const LANTERNES: [(f32, f32); 4] = [(26.0, 58.0), (74.0, 42.0), (200.0, 70.0), (468.0, 52.0)];
 /// Quatre fins cierges flottants d'ivoire et d'argent sous la voûte du belvédère.
 const CHANDELLES_BELVEDERE: [(f32, f32); 4] = [(134.0, 44.0), (176.0, 34.0), (220.0, 50.0), (436.0, 36.0)];
-/// Où dort le chat : sur le rebord du lambris, près du bassin.
-const CHAT_DORT: (f32, f32) = (184.0, LAMBRIS - 24.0);
+/// Où dort le chat : sur le rebord du lambris, près du bassin ; le milieu de la boule, et l'appui.
+const CHAT_DORT: (f32, f32) = (210.0, LAMBRIS);
 
 const PIERRE: Rgb = hex(0x9aa5cc);
 const OR: Rgb = hex(0xe8c878);
@@ -237,6 +238,8 @@ pub struct Belvedere {
     sales: Vec<(i32, i32, i32, i32)>,
     /// où la région tombe dans l'image peinte, pour la passe devant elle
     cadre: Option<Cadre>,
+    /// de quel côté allait la panthère, pour son demi-tour
+    suivi_chat: chat::Suivi,
 }
 
 /// Où la région tombe dans l'image : gardé de `peindre` pour `devant`.
@@ -422,6 +425,7 @@ impl Belvedere {
             self.cle = Some(cle);
             entier = true;
         }
+        let panthere = w.cat.as_ref().map(|c| self.suivi_chat.vue(c, w.clock));
         let ciel = self.ciel.unwrap_or_else(|| ciel(w.heure_ciel() as f32, false, phase_lune(w.month, w.day)));
         // la part visible de la région
         let (xa, xb) = (ox.max(0), (ox + rw as i32).min(pw as i32).min(v.cols * v.cw));
@@ -465,7 +469,7 @@ impl Belvedere {
         self.traces.clear();
         let cadre = Cadre { pw, ph: yb.max(0) as usize, ox, visible: (xa, xb), fin_image: (v.cols * v.cw).min(pw as i32), sx, sy };
         self.cadre = Some(cadre);
-        let (z, dehors) = self.passe(pixels, cadre, |p| anime_derriere(p, v, &ciel, &lanternes));
+        let (z, dehors) = self.passe(pixels, cadre, |p| anime_derriere(p, v, &ciel, &lanternes, panthere));
         if let Some(z) = z {
             etendre(&mut zone, z);
         }
@@ -1390,66 +1394,6 @@ const LANTERNE: [&str; 27] = [
     "......G......",
 ];
 
-// Le chat de la machine : une panthère tachetée en pixel art fin (2×2), or aux rosettes ouvertes,
-// l'œil émeraude ; tournée vers la gauche.
-const PANTHERE: [&str; 11] = [
-    "..kk..kk............................",
-    ".kOOkOOk..........................kk",
-    ".kOOOOOOk........................kOk",
-    "kOgOOOOOOkk.....................kOOk",
-    "kOOwOOOOOOOkkkkkkkkkkkkkkkk....kOOk.",
-    ".kpwwOOOOdodoOOOOdodoOOOOOOkk.kOOk..",
-    "..kwwwOOOdoodOOOOdoodOOOOOOOOkOOk...",
-    "...kwwwOOOOOOdodoOOOOdodoOOOOOOk....",
-    "....kwwwOOOOOdoodOOOOdoodOOOOOk.....",
-    ".....kwwwwwwwwwwwwwwwwwwwOOOOOk.....",
-    ".....kOOOOOk.........kOOOOOOOk......",
-];
-const PATTES: [[&str; 5]; 4] = [
-    [
-        ".....kOOkOOk.........kOOk.kOOk......",
-        ".....kOOkOOk.........kOOk.kOOk......",
-        ".....kOOkOOk.........kOOk.kOOk......",
-        ".....kwwkwwk.........kwwk.kwwk......",
-        ".....kkkkkkk.........kkkk.kkkk......",
-    ],
-    [
-        "....kOOk.kOOk.......kOOk..kOOk......",
-        "...kOOk...kOOk.....kOOk....kOOk.....",
-        "..kOOk.....kOOk...kOOk......kOOk....",
-        "..kwwk.....kwwk...kwwk......kwwk....",
-        "..kkkk.....kkkk...kkkk......kkkk....",
-    ],
-    [
-        "......kOOOOOk.........kOOOOOk.......",
-        "......kOOkOOk.........kOOkOOk.......",
-        "......kOOkOOk.........kOOkOOk.......",
-        "......kwwkwwk.........kwwkwwk.......",
-        "......kkkkkkk.........kkkkkkk.......",
-    ],
-    [
-        ".....kOOk..kOOk......kOOk.kOOk......",
-        "....kOOk....kOOk....kOOk...kOOk.....",
-        "...kOOk......kOOk..kOOk.....kOOk....",
-        "...kwwk......kwwk..kwwk.....kwwk....",
-        "...kkkk......kkkk..kkkk.....kkkk....",
-    ],
-];
-const PANTHERE_DORT: [&str; 12] = [
-    "......kk...kk.............",
-    ".....kOOk.kOOk............",
-    "....kOOOOOOOOOkkkkkkkk....",
-    "...kOOkkOOOOdodoOOOOOOk...",
-    "..kOOOOOOdoodOOOdodoOOOk..",
-    ".kOOOOdodoOOOOOOdoodOOOOk.",
-    "kOOOOOdoodOOOdodoOOOOOOOOk",
-    "kOOwwwwwwwwwwdoodOOOOOOOOk",
-    "kOwwwwwwwwwwwwwwwwOOOOOOkk",
-    ".kkkkkkkkkkkkkkkkkkkkOOk..",
-    "....................kOOk..",
-    ".....................kk...",
-];
-
 // Le dragon de Lara en pixel art fin (2×2) : écailles sarcelle, ventre d'or pâle, ailes violettes
 // à griffe d'ivoire, cornes recourbées ; roulé sur son trésor de pièces, calice et gemmes, ou en vol.
 const DRAGON_DORT: [&str; 18] = [
@@ -1641,19 +1585,6 @@ fn dragon_en_vol(p: &mut Pinceau, d: &Dragon, t: f32) {
     let image = if (t as i64) % 2 == 0 { &DRAGON_VOL_HAUT } else { &DRAGON_VOL_BAS };
     let k = p.lumiere(u + 24.0, v.max(0.0) + 17.0);
     p.dessin(u, v, image, couleur_dragon, PAS_DRAGON, false, k);
-}
-
-fn couleur_panthere(c: u8) -> Option<Rgb> {
-    Some(match c {
-        b'k' => hex(0x2a1a10),
-        b'O' => hex(0xd9a441),
-        b'o' => hex(0xb07a28),
-        b'd' => hex(0x5a3a1a),
-        b'w' => hex(0xf5e2b0),
-        b'g' => hex(0x6fe08a),
-        b'p' => hex(0xe08a8a),
-        _ => return None,
-    })
 }
 
 // La chouette messagère en pixel art fin (2×2), d'argent et de neige aux grands yeux d'or : ailes basses, puis hautes.
@@ -1949,9 +1880,63 @@ fn etincelle(p: &mut Pinceau, u: f32, v: f32, c: Rgb, a: f32, grand: bool) {
     }
 }
 
+/// La panthère dans le belvédère : sur les dalles, son ombre sous elle, ou en boule sur la cimaise.
+fn peindre_panthere(p: &mut Pinceau, cat: &Chat, v: chat::Vue, cw: i32) {
+    let Some(images) = chat::images(cw) else { return };
+    let Some(c) = images.case(&v).filter(|c| c.w > 0) else { return };
+    let dort = cat.mode == ModeChat::Roof;
+    let (u, y) = if dort { CHAT_DORT } else { ((cat.x + 7) as f32 * DW, SOL + 29.0) };
+    let (x, bas) = ((u * p.sx).round() as i32 + p.ox, (y * p.sy).round() as i32);
+    if !dort {
+        // l'ombre sous elle, aussi longue que son corps
+        let (g, large) = (u + c.dx as f32 / p.sx, c.w as f32 / p.sx);
+        let mut dv = -2.5;
+        while dv <= 2.5 {
+            let mut du = 0.0;
+            while du < large {
+                let e = ((du - large / 2.0) / (large * 0.46)).powi(2) + (dv / 3.0f32).powi(2);
+                p.poser(g + du, y - 0.5 + dv, hex(0x141a38), 0.34 * (1.0 - e).clamp(0.0, 1.0));
+                du += 1.0;
+            }
+            dv += 1.0;
+        }
+    }
+    // la lumière de la pièce le long d'elle, à mi-hauteur
+    let milieu = y + (c.dy + c.h as i32 / 2) as f32 / p.sy;
+    let lumieres: Vec<Rgb> = (0..c.w)
+        .map(|i| {
+            let f = (u + (c.dx + i as i32) as f32 / p.sx) / DW - 0.5;
+            let (a, b) = (p.lumiere(f.floor() * DW + 1.0, milieu), p.lumiere((f.floor() + 1.0) * DW + 1.0, milieu));
+            mix(a, b, f - f.floor())
+        })
+        .collect();
+    for (j, ligne) in c.px.chunks_exact(c.w).enumerate() {
+        for (i, &s) in ligne.iter().enumerate() {
+            let al = s >> 24;
+            if al == 0 {
+                continue;
+            }
+            let (c0, k, reste) = (unpack(s), lumieres[i], 1.0 - al as f32 / 255.0);
+            p.pixel(x + c.dx + i as i32, bas + c.dy + j as i32, |f| [c0[0] * k[0] + f[0] * reste, c0[1] * k[1] + f[1] * reste, c0[2] * k[2] + f[2] * reste]);
+        }
+    }
+    // un petit z net quand elle sommeille
+    if let Some(t) = v.z {
+        let (dx, dy) = chat::place_du_z(t, cw);
+        let g = super::paysage::GRAIN as i32;
+        for (j, r) in chat::Z.iter().enumerate() {
+            for (i, _) in r.bytes().enumerate().filter(|(_, c)| *c == b'z') {
+                for k in 0..g * g {
+                    p.pixel(x + dx + i as i32 * g + k % g, bas + dy + j as i32 * g + k / g, |f| mix(f, hex(0xdfe8ff), (1.6 * (1.0 - t)).min(1.0)));
+                }
+            }
+        }
+    }
+}
+
 /// Ce qui bouge derrière elle : l'eau, les éclats qui montent du bassin, les étoiles, les
 /// flammes, le temps qu'il fait, ce que le ciel montre d'un moment, le chat, la branche.
-fn anime_derriere(p: &mut Pinceau, v: &Vue, ciel: &Ciel, lanternes: &Lanternes) {
+fn anime_derriere(p: &mut Pinceau, v: &Vue, ciel: &Ciel, lanternes: &Lanternes, panthere: Option<chat::Vue>) {
     let s = Scene::de(v);
     let (w, t, a, tick) = (s.w, s.t, s.a, s.tick);
     let travail = a == Activite::Running;
@@ -2291,39 +2276,9 @@ fn anime_derriere(p: &mut Pinceau, v: &Vue, ciel: &Ciel, lanternes: &Lanternes) 
         dragon_au_nid(p, d, t);
     }
 
-    // le chat de la machine (panthère en pixel art 2×2)
-    if let Some(chat) = &w.cat {
-        if chat.mode == ModeChat::Roof {
-            let (u, y) = (CHAT_DORT.0, CHAT_DORT.1 + 4.0);
-            let k = p.lumiere(u + 26.0, y + 10.0);
-            p.dessin(u, y, &PANTHERE_DORT, couleur_panthere, 2.0, false, k);
-            // un petit z net en 2×2 quand elle sommeille sur la cimaise
-            if chat.age % 40 < 16 {
-                let f = (chat.age % 40) as f32 / 16.0;
-                for (j, r) in ["zzzz", "..z.", ".z..", "zzzz"].iter().enumerate() {
-                    for (i, c) in r.bytes().enumerate() {
-                        if c == b'z' {
-                            let (zu, zv) = ((u + 8.0 + 6.0 * f).floor() + 2.0 * i as f32, (y - 8.0 - 10.0 * f).floor() + 2.0 * j as f32);
-                            for (du, dv) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                                p.poser(zu + du, zv + dv, hex(0xdfe8ff), 1.0 - f);
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            let pattes = match chat.step {
-                Some(s) if s >= 0 => &PATTES[(s % 4) as usize],
-                _ => &PATTES[0],
-            };
-            let droite = chat.dir.unwrap_or(if chat.mode == ModeChat::Flee { 1 } else { -1 }) > 0;
-            let u = chat.x as f32 * DW;
-            let y = SOL + 30.0 - 32.0;
-            let k = p.lumiere(u + 36.0, y + 15.0);
-            let mut corps: Vec<&str> = PANTHERE.to_vec();
-            corps.extend_from_slice(pattes);
-            p.dessin(u, y, &corps, couleur_panthere, 2.0, droite, k);
-        }
+    // le chat de la machine, le même que dans la forge (chat.rs)
+    if let (Some(chat), Some(vue)) = (&w.cat, panthere) {
+        peindre_panthere(p, chat, vue, v.cw);
     }
 
     // la part de l'arche d'argent ajourée et de la branche sur la cour : repeinte à chaque image

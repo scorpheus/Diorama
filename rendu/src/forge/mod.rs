@@ -302,9 +302,11 @@ pub struct Forge {
     pub lueurs: Vec<lumiere::Lueur>,
     /// le jour qui entre par la fenêtre à la dernière image (lumiere::rai)
     pub jour: Option<([f32; 3], f32)>,
-    /// la panthère de la dernière image et la lumière sur elle, que SceneForge peint au pixel d'art (chat.rs) quand
+    /// la panthère de la dernière image, ce qu'elle montre et la lumière sur elle, que SceneForge peint (chat.rs) quand
     /// les personnages se peignent au pixel ; chez Galadriel, son belvédère la peint
-    pub chat: Option<(monde::Chat, Option<pet::Eclairage>)>,
+    pub chat: Option<(monde::Chat, chat::Vue, Option<pet::Eclairage>)>,
+    /// de quel côté elle allait, pour son demi-tour
+    suivi_chat: chat::Suivi,
     /// les louveteaux de la dernière image et la lumière sur eux, peints au pixel d'art comme elle (louveteau.rs)
     pub louveteaux: Vec<(louveteau::Vu, Option<pet::Eclairage>)>,
     /// les chouettes messagères mécaniques de la dernière image et la lumière sur elles (chouette.rs)
@@ -341,7 +343,7 @@ impl Forge {
         self.lueurs.clear();
         self.jour = None;
         self.grille_lumiere = None;
-        self.chat = if pet && !gala { world.cat.clone().map(|c| (c, None)) } else { None };
+        self.chat = if pet && !gala { world.cat.clone().map(|c| (c.clone(), self.suivi_chat.vue(&c, world.clock), None)) } else { None };
         let (x0, x1) = crop(c);
         let width = if x1 == SW { SW + extra.clamp(0, GROW) } else { SW };
         let _z = profil("image:pose");
@@ -459,7 +461,7 @@ impl Forge {
             dehors_au_ciel(&mut l, ciel, porte, Perso::Scorpheus);
             *e = Some(l);
         }
-        if let Some((cat, e)) = self.chat.as_mut() {
+        if let Some((cat, _, e)) = self.chat.as_mut() {
             let (x, y, w, h) = chat::emprise(cat);
             let mut l = lumiere.eclairage(x, y, w, h);
             dehors_au_ciel(&mut l, ciel, porte, Perso::Scorpheus);
@@ -513,8 +515,8 @@ fn sprites_gpu(forge: &Forge, acteurs: &[pet::Acteur], fete: Option<monde::Fete>
     }
     drop(_z);
     let _z = profil("sp:chat");
-    if let Some((cat, e)) = &forge.chat {
-        l.extend(chat::sprite(cat, e.as_ref(), x0, cw, ch));
+    if let Some((cat, v, e)) = &forge.chat {
+        l.extend(chat::sprites(cat, v, e.as_ref(), x0, cw, ch));
     }
     drop(_z);
     let _z = profil("sp:louveteaux");
@@ -1115,10 +1117,10 @@ impl crate::scene::Scene for SceneForge {
                 peints.extend(cadeau::peindre(c, e.as_ref(), px, w, h, x0, cw, ch));
             }
             drop(_z);
-            // la panthère, au pixel d'art, derrière lui et ses invités
-            if let Some((cat, e)) = &forge.chat {
+            // la panthère, derrière lui et ses invités
+            if let Some((cat, v, e)) = &forge.chat {
                 let _z = profil("sprites:chat");
-                peints.extend(chat::peindre(cat, e.as_ref(), px, w, h, x0, cw, ch));
+                peints.extend(chat::peindre(cat, v, e.as_ref(), px, w, h, x0, cw, ch));
             }
             // les louveteaux, au pixel d'art comme elle, et leur coin de cour derrière eux
             let _z = profil("sprites:louveteaux");

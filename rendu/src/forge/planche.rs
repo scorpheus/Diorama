@@ -353,6 +353,51 @@ pub fn galadriel(dossier: &str, extra: i32, perso: Option<Perso>, filtre: &[Stri
     std::fs::write(format!("{dossier}/planche.png"), png(&planche, pw as u32, ph as u32))
 }
 
+/// La panthère partout où elle vit : dans la forge et au belvédère, de jour et de nuit, chaque allure filmée tic par
+/// tic comme le cerveau la mène (Völund, cerveau/monde.rs), à la taille de cellule donnée (9 × 20 à 100 %, 13 × 26 en grand).
+///
+///   rendu.exe --chat <dossier> [--cellule 9x20]
+pub fn chat(dossier: &str, cellule: (i32, i32)) -> std::io::Result<()> {
+    use super::{Etat, SceneForge};
+    use crate::scene::{Image, Scene};
+    let (cw, ch) = cellule;
+    let cols = super::atelier::SW + 72;
+    let (w, h) = (cols * cw, ROWS * ch);
+    // (nom, images, le chat au tic k)
+    type Film = (&'static str, i64, fn(i64) -> Chat);
+    let films: [Film; 5] = [
+        ("marche", 34, |k| {
+            // elle entre vers la gauche, puis repart vers la droite : le demi-tour au milieu
+            let (x, dir) = if k < 17 { (52 - k as i32, -1) } else { (36 + (k - 17) as i32, 1) };
+            Chat { mode: ModeChat::Walk, x, age: 30 + k, dir: Some(dir), step: Some(40 + k) }
+        }),
+        ("fuite", 16, |k| Chat { mode: ModeChat::Flee, x: 18 + 2 * k as i32, age: k, dir: Some(1), step: Some(57 + k) }),
+        ("arret-gauche", 48, |k| Chat { mode: ModeChat::Walk, x: 40, age: 60 + k, dir: Some(-1), step: None }),
+        ("arret-droite", 4, |k| Chat { mode: ModeChat::Walk, x: 40, age: 60 + k, dir: Some(1), step: None }),
+        ("dort", 40, |k| Chat { mode: ModeChat::Roof, x: 14, age: 200 + k, dir: None, step: None }),
+    ];
+    for (decor, perso) in [("forge", None), ("belvedere", Some(Perso::Galadriel))] {
+        for (heure, hour) in [("jour", 11.0), ("nuit", 23.0)] {
+            for (nom, n, f) in &films {
+                let mut sf = SceneForge::new();
+                let mut px = vec![0u32; (w * h) as usize];
+                for k in 0..*n {
+                    let monde = Monde { perso, hour, month: 10, day: 28, clock: 400 + k, x: if *nom == "dort" { 12 } else { -12 }, cat: Some(f(k)), ..Monde::default() };
+                    sf.recevoir(Etat { recadrage: Recadrage::Full, extra: 72, lit: true, activite: Activite::Idle, tick: k, monde });
+                    sf.peindre(&mut Image { pixels: &mut px, w: w as u32, h: h as u32, cellule: (cw as u32, ch as u32) }, 0.15, k == 0);
+                    // de nuit, une image sur quatre suffit
+                    if hour > 20.0 && k % 4 != 0 {
+                        continue;
+                    }
+                    let vu: Vec<u32> = px.iter().map(|&p| if p >> 24 == 0 { 0xFF0C_0C0C } else { p }).collect();
+                    std::fs::write(format!("{dossier}/{decor}-{heure}-{nom}-{k:02}.png"), png(&vu, w as u32, h as u32))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Un PNG sans compression : des blocs « stockés » de deflate, assez pour regarder une planche.
 pub(crate) fn png(pixels: &[u32], w: u32, h: u32) -> Vec<u8> {
     let mut brut = Vec::with_capacity(((w * 3 + 1) * h) as usize);
